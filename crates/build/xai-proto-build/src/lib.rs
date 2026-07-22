@@ -113,11 +113,31 @@ impl XaiProtoBuilder {
         }
 
         // Can only process one input file when using --dependency_out=FILE.
+        // Unix uses /dev/stdout + /dev/null; Windows needs real temp paths.
+        let use_dev_paths = cfg!(unix);
+
         for proto in protos {
+            let dep_tmp = tempfile::NamedTempFile::new().context("dep tempfile")?;
+            let desc_tmp = tempfile::NamedTempFile::new().context("descriptor tempfile")?;
+            let dep_path = dep_tmp.path();
+            let desc_path = desc_tmp.path();
+
             let mut command = Command::new(protoc.unwrap_or(Path::new("protoc")));
-            command
-                .arg("--dependency_out=/dev/stdout")
-                .arg("--descriptor_set_out=/dev/null");
+            if use_dev_paths {
+                command
+                    .arg("--dependency_out=/dev/stdout")
+                    .arg("--descriptor_set_out=/dev/null");
+            } else {
+                command
+                    .arg(format!(
+                        "--dependency_out={}",
+                        dep_path.to_str().context("dep path not UTF-8")?
+                    ))
+                    .arg(format!(
+                        "--descriptor_set_out={}",
+                        desc_path.to_str().context("desc path not UTF-8")?
+                    ));
+            }
 
             // Add protoc's well-known types include directory first (if found).
             // This is needed for Bazel sandboxed builds where protoc and its
@@ -143,22 +163,48 @@ impl XaiProtoBuilder {
                 return Err(anyhow::anyhow!("protoc command failed"));
             }
 
-            let output =
-                String::from_utf8(output.stdout).context("protoc command output not UTF-8")?;
+            let dep_text = if use_dev_paths {
+                String::from_utf8(output.stdout).context("protoc command output not UTF-8")?
+            } else {
+                fs::read_to_string(dep_path).context("read protoc dependency file")?
+            };
 
-            let mut lines = output.lines();
+            // protoc depfiles look like: <descriptor_out>: dep1 dep2 \
+            //                            dep3
+            // On Windows, descriptor_out is an absolute path with a drive
+            // letter (C:\...), so we cannot split on the first ':'. Match the
+            // known descriptor path prefix when using temp files; on Unix
+            // keep the historic `/dev/null:` prefix.
+            let mut lines = dep_text.lines();
             let first_line = lines.next().context("protoc command output is empty")?;
-            let prefix = "/dev/null:";
-            let rem = first_line.strip_prefix(prefix).with_context(|| {
-                format!("protoc command output must start with /dev/null: {output:?}")
-            })?;
+            // Prefer splitting on ": " so Windows drive letters (C:\) are kept.
+            let rem = if let Some((_, rest)) = first_line.split_once(": ") {
+                rest
+            } else if use_dev_paths {
+                let prefix = "/dev/null:";
+                first_line.strip_prefix(prefix).with_context(|| {
+                    format!("protoc command output must start with /dev/null: {dep_text:?}")
+                })?
+            } else {
+                let prefix = format!("{}:", desc_path.display());
+                first_line.strip_prefix(&prefix).with_context(|| {
+                    format!(
+                        "protoc dependency output must start with {prefix:?}: {dep_text:?}"
+                    )
+                })?
+            };
             for line in iter::once(rem).chain(lines) {
                 let line = line.trim();
-                let line = line.strip_suffix("\\").unwrap_or(line);
+                let line = line.strip_suffix('\\').unwrap_or(line).trim();
+                if line.is_empty() {
+                    continue;
+                }
                 // Depending on absolute paths like
                 // /Users/user/homebrew/Cellar/protobuf/29.1/include/google/protobuf/timestamp.proto
                 // is valid, but we want to have output more deterministic.
-                if line.contains("/include/google/protobuf/") {
+                if line.contains("/include/google/protobuf/")
+                    || line.contains("\\include\\google\\protobuf\\")
+                {
                     continue;
                 }
 

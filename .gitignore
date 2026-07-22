@@ -1,3 +1,7 @@
 /target
 **/*.rs.bk
 .DS_Store
+
+# Local optimized frontend artifacts (build with scripts/windows/build-frontend-release-dist.ps1)
+/dist/frontend/*.exe
+/dist/frontend/*.pdb

@@ -68,16 +68,25 @@ Launch helpers (this repo):
 
 ## Optimized frontend binary
 
-Requirements: Rust (see `rust-toolchain.toml`), [DotSlash](https://dotslash-cli.com) on `PATH`, MSVC Build Tools.
+Requirements:
+
+- Rust (see `rust-toolchain.toml`)
+- [DotSlash](https://dotslash-cli.com) on `PATH` (Unix hermetic tools)
+- **Windows:** real `protoc` 29.3 (win64) — set `PROTOC` to `protoc.exe`. Upstream `bin/protoc` is a DotSlash stub and is **not** a valid Win32 app.
+- MSVC Build Tools (`x86_64-pc-windows-msvc`)
 
 ```powershell
+# One-time Windows protoc (matches upstream DotSlash v29.3)
+# Download protoc-29.3-win64.zip from protobuf releases → set:
+#   $env:PROTOC = "$env:USERPROFILE\.local\protoc-29.3\bin\protoc.exe"
+
 # Fast compile check
 cargo check -p xai-grok-pager-bin
 
 # Ship profile (optimal — same as xAI distribution)
 cargo build -p xai-grok-pager-bin --profile release-dist
 
-# Stage into dist/
+# Stage into dist/ (sets PROTOC if installed under ~/.local/protoc-29.3)
 .\scripts\windows\build-frontend-release-dist.ps1
 ```
 

@@ -17,6 +17,12 @@
 | Git `HEAD` at setup | `a5727c5` (Synced from monorepo) |
 | Official Windows CLI | `0.2.111` stable (`94172f2aa4`) |
 | Official binary path | `%USERPROFILE%\.grok\bin\grok.exe` |
+| Optimized frontend | `dist/frontend/grok-frontend.exe` (~115 MB, `release-dist`) |
+| Windows protoc | `%USERPROFILE%\.local\protoc-29.3\bin\protoc.exe` (set `PROTOC`) |
+
+## Windows source-build fix (this fork)
+
+`crates/build/xai-proto-build` historically used `/dev/stdout` and `/dev/null` for protoc dep scanning (Unix-only). This fork uses temp files on non-Unix and parses depfiles with `": "` so Windows drive letters do not break.
 
 ## Architecture decision
 

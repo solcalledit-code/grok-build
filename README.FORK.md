@@ -66,7 +66,15 @@ Launch helpers (this repo):
 .\scripts\windows\smoke-backend.ps1
 ```
 
-## Optimized frontend binary
+## Optimized frontend binary (from source) — **complete**
+
+One-shot on Windows (prereqs → `release-dist` → stage → smoke):
+
+```powershell
+.\scripts\windows\finish-frontend-from-source.ps1
+# re-stage + smoke only (skip ~30m LTO rebuild):
+.\scripts\windows\finish-frontend-from-source.ps1 -SkipBuild
+```
 
 Requirements:
 
@@ -88,12 +96,15 @@ cargo build -p xai-grok-pager-bin --profile release-dist
 
 # Stage into dist/ (sets PROTOC if installed under ~/.local/protoc-29.3)
 .\scripts\windows\build-frontend-release-dist.ps1
+.\scripts\windows\smoke-frontend.ps1
 ```
 
-Artifact (after stage):
+Artifacts (after finish):
 
 ```text
 dist/frontend/grok-frontend.exe   # release-dist pager
+dist/frontend/BUILD_INFO.txt      # SHA, version, size
+dist/frontend/README.md
 dist/backend/README.md            # points at official grok.exe
 ```
 
@@ -101,6 +112,7 @@ Run staged frontend:
 
 ```powershell
 .\scripts\windows\start-frontend.ps1
+# Desktop shortcut: "g ref"
 # or interactive official TUI still works:
 grok
 ```

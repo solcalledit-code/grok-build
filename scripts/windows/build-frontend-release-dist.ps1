@@ -14,6 +14,12 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 Set-Location $RepoRoot
 
+# Ensure cargo / protoc on PATH for non-interactive shells
+$cargoHome = Join-Path $env:USERPROFILE ".cargo\bin"
+if (Test-Path $cargoHome) { $env:Path = "$cargoHome;" + $env:Path }
+$protocDir = Join-Path $env:USERPROFILE ".local\protoc-29.3\bin"
+if (Test-Path $protocDir) { $env:Path = "$protocDir;" + $env:Path }
+
 Write-Host "Repo: $RepoRoot" -ForegroundColor Cyan
 
 # Ensure DotSlash is available (hermetic bin/protoc on Unix).
@@ -79,6 +85,21 @@ if (-not $SkipStage) {
     Copy-Item -LiteralPath $built -Destination $dest -Force
     Write-Host "Staged: $dest" -ForegroundColor Green
     Write-Host "Size:   $((Get-Item $dest).Length) bytes"
+
+    $gitSha = (git -C $RepoRoot rev-parse --short HEAD 2>$null)
+    $verLine = (& $dest --version 2>&1 | Out-String).Trim()
+    $info = @"
+frontend-from-source = complete
+built_at_utc = $([DateTime]::UtcNow.ToString("o"))
+git_sha = $gitSha
+binary = $dest
+size_bytes = $((Get-Item $dest).Length)
+version = $verLine
+profile = release-dist
+package = xai-grok-pager-bin
+"@
+    Set-Content -Path (Join-Path $destDir "BUILD_INFO.txt") -Value $info -Encoding UTF8
+    Write-Host "Wrote dist/frontend/BUILD_INFO.txt"
 }
 
 Write-Host "Done." -ForegroundColor Green

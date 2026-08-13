@@ -59,6 +59,36 @@ pub struct ModelState {
     context_window_override: Option<u64>,
 }
 
+fn format_provider_model_name(id: &str, name: &str) -> String {
+    let Some((provider, _)) = id.split_once('/') else {
+        return name.to_owned();
+    };
+    let provider = match provider.to_ascii_lowercase().as_str() {
+        "openrouter" => "OpenRouter",
+        "deepseek" => "DeepSeek",
+        "openai" => "OpenAI",
+        "anthropic" => "Anthropic",
+        "google" => "Google",
+        "meta-llama" => "Meta",
+        _ => provider,
+    };
+    let model_name = name
+        .strip_prefix(provider)
+        .map(|value| value.trim_start_matches([':', ' ', '-']))
+        .filter(|value| !value.is_empty())
+        .unwrap_or(name);
+    let model_name = if provider == "OpenRouter" {
+        model_name
+            .split_once(':')
+            .map(|(_, value)| value.trim())
+            .filter(|value| !value.is_empty())
+            .unwrap_or(model_name)
+    } else {
+        model_name
+    };
+    format!("{provider} {model_name}")
+}
+
 impl ModelState {
     pub fn is_empty(&self) -> bool {
         self.available.is_empty()
@@ -72,6 +102,20 @@ impl ModelState {
         } else {
             Some(current.0.to_string())
         }
+    }
+
+    /// Display name for a model picker/status surface, including its provider
+    /// when the catalog id carries one (for example, `OpenRouter ChatGPT`).
+    pub fn current_model_provider_name(&self) -> Option<String> {
+        let current = self.current.as_ref()?;
+        let name = self.current_model_name()?;
+        Some(format_provider_model_name(current.0.as_ref(), &name))
+    }
+
+    /// Format one catalog model as provider plus model name without exposing
+    /// the upstream lab prefix included by some provider catalogs.
+    pub fn provider_model_name(id: &acp::ModelId, name: &str) -> String {
+        format_provider_model_name(id.0.as_ref(), name)
     }
 
     /// Machine-readable model ID string for the current model (e.g. "grok-4.5").
@@ -332,6 +376,17 @@ mod tests {
     fn test_current_model_name() {
         let state = sample_models();
         assert_eq!(state.current_model_name(), Some("Model A".to_string()));
+    }
+
+    #[test]
+    fn provider_model_name_uses_provider_without_upstream_lab_prefix() {
+        let id = acp::ModelId::new("openrouter/openai/gpt-4o");
+        assert_eq!(
+            ModelState::provider_model_name(&id, "OpenAI: ChatGPT"),
+            "OpenRouter ChatGPT"
+        );
+        let id = acp::ModelId::new("grok-4.5");
+        assert_eq!(ModelState::provider_model_name(&id, "Grok 4.5"), "Grok 4.5");
     }
 
     #[test]

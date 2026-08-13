@@ -157,10 +157,11 @@ fn build_model_items(models: &ModelState) -> Vec<ArgItem> {
         let is_current = current_id == Some(id);
         let supports = supports_reasoning_effort(info);
 
+        let model_name = ModelState::provider_model_name(id, &info.name);
         let display = if is_current {
-            format!("{} (current)", info.name)
+            format!("{model_name} (current)")
         } else {
-            info.name.clone()
+            model_name
         };
 
         // Trailing space on reasoning models: signals "more input

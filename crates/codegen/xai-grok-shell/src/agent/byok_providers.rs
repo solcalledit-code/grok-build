@@ -148,13 +148,27 @@ pub fn openrouter_routing_slug(model_or_key: &str) -> &str {
 
 fn provider_display_name(brand: &str, discovered_name: &str) -> String {
     let trimmed = discovered_name.trim();
-    if trimmed
+    let model_name = if brand.eq_ignore_ascii_case("OpenRouter") {
+        // OpenRouter model names commonly include the upstream lab, for
+        // example "OpenAI: ChatGPT". OpenRouter is the provider shown in the
+        // picker, so keep the model name without repeating that lab.
+        trimmed
+            .split_once(':')
+            .map(|(_, name)| name.trim())
+            .filter(|name| !name.is_empty())
+            .unwrap_or(trimmed)
+    } else {
+        trimmed
+    };
+    if model_name
         .to_ascii_lowercase()
         .starts_with(&brand.to_ascii_lowercase())
     {
-        trimmed.to_owned()
+        model_name.to_owned()
+    } else if brand.eq_ignore_ascii_case("OpenRouter") {
+        format!("{brand} {model_name}")
     } else {
-        format!("{brand}: {trimmed}")
+        format!("{brand}: {model_name}")
     }
 }
 
@@ -749,7 +763,11 @@ mod tests {
         );
         assert_eq!(
             provider_display_name("OpenRouter", "OpenRouter: GPT-4o"),
-            "OpenRouter: GPT-4o"
+            "OpenRouter GPT-4o"
+        );
+        assert_eq!(
+            provider_display_name("OpenRouter", "OpenAI: ChatGPT"),
+            "OpenRouter ChatGPT"
         );
     }
 

@@ -311,6 +311,7 @@ pub fn stream_cursor_cli(
                     // Auth / misconfig must not spin the retry loop forever.
                     is_retryable: !auth,
                     retry_after_secs: None,
+                    error_code: None,
                     // No HTTP `x-should-retry` header on the CLI bridge.
                     should_retry: None,
                     model_metadata: None,
@@ -439,6 +440,7 @@ fn failed_event(request_id: &RequestId, err: CursorCliError) -> SamplingEvent {
             message: err.to_string(),
             is_retryable,
             retry_after_secs: None,
+            error_code: None,
             // No HTTP `x-should-retry` header on the CLI bridge.
             should_retry: None,
             model_metadata: None,

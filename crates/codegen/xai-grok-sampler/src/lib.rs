@@ -47,7 +47,9 @@ pub use cursor_cli::{
     DiscoveredCursorModel, agent_available, agent_bin, fetch_about, list_models, run_agent_login,
 };
 pub use doom_loop::DoomLoopSignalCollector;
-pub use events::{SamplingChannel, SamplingErrorInfo, SamplingErrorKind, SamplingEvent};
+pub use events::{
+    SamplingChannel, SamplingErrorInfo, SamplingErrorKind, SamplingEvent, StripReason,
+};
 pub use handle::SamplerHandle;
 pub use metrics::{InferenceLatencyStats, compute_percentiles};
 pub use retry::{

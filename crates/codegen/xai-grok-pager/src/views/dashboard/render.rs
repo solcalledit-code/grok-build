@@ -2826,7 +2826,7 @@ fn paint_dispatch_feedback_badge(
 /// border**, reusing the shared prompt info-line renderer so its style,
 /// spacing, and position match the chat prompt exactly (`╰──model · flag──╯`).
 /// The model name renders in dim secondary text; the mode shows as a `plan`
-/// (plan accent) or `always-approve` (default) flag. No-op when the box is
+/// (plan accent) or `YOLO` (pure purple) flag. No-op when the box is
 /// too short or there's nothing to show.
 fn paint_dispatch_config_badge(
     buf: &mut Buffer,
@@ -2860,8 +2860,8 @@ fn paint_dispatch_config_badge(
             bold: false,
         }),
         DashboardDispatchMode::AlwaysApprove => flags.push(PromptFlag {
-            text: "always-approve",
-            color: None,
+            text: "YOLO",
+            color: Some(theme.accent_yolo),
             bold: false,
         }),
         DashboardDispatchMode::Normal => {}
@@ -2888,7 +2888,15 @@ fn paint_dispatch_config_badge(
     };
     state
         .dispatch
-        .render_info_line(buf, info_rect, &info, theme.bg_base, theme, input_focused);
+        .render_info_line(
+            buf,
+            info_rect,
+            &info,
+            theme.bg_base,
+            theme,
+            input_focused,
+            false,
+        );
 }
 
 /// Paint the left-aligned `● rec` badge on a box's top border while the mic is

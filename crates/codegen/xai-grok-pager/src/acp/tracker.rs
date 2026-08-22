@@ -477,6 +477,9 @@ impl AcpUpdateTracker {
     pub fn new() -> Self {
         Self::default()
     }
+    pub(crate) fn agent_output_epoch(&self) -> u64 {
+        self.agent_output_epoch
+    }
     pub(crate) fn output_since_last_finish(&self) -> bool {
         self.agent_output_epoch != self.epoch_at_last_finish
     }

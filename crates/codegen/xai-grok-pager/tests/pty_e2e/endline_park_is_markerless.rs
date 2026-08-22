@@ -1,8 +1,20 @@
-//! PTY, fully flag-file driven: the model backgrounds a flag-gated command,
-//! the test extracts the runtime task id and enqueues a blocking
-//! `get_command_or_subagent_output` on it (park), then types mid-park
-//! (cancel-and-send). Asserts exactly ONE "Worked for" marker — the new
-//! turn's — with no park row and no "Turn cancelled by user" marker.
+//! PTY: a parked wait produces two static markers — the park pushes a plain
+//! "w: X" line (the still-running work shows on the status row's
+//! "… still running" cue, not in the transcript) and the turn that follows ends
+//! with its own marker below. A prompt typed mid-park is cancel-and-send:
+//! the shell silently cancels the parked turn (no "Turn cancelled by user"
+//! marker) and runs the message as its OWN next turn, whose completion pushes
+//! the second marker; the park line is never edited, so the transcript holds
+//! BOTH markers with the park text intact, in order.
+//!
+//! Wire journey, fully flag-file driven — no timing windows: the model
+//! backgrounds a flag-gated command, then runs a flag-gated foreground hold
+//! while the test extracts the runtime task id from the request bodies
+//! (`<task-id>` envelope; a UUID minted by the terminal actor, so it cannot
+//! be scripted statically) and enqueues the blocking
+//! `get_command_or_subagent_output(timeout)` on the real id — the pager
+//! parks. Typing mid-park cancels-and-sends and the fixed-text reply ends
+//! the new turn with the second, final marker.
 #[allow(unused_imports)]
 use super::common::*;
 
@@ -100,7 +112,7 @@ async fn endline_park_is_markerless() {
     std::fs::write(&id_ready_flag, b"ready").expect("release id-extraction hold");
 
     harness
-        .wait_for_text("1 command still running", Duration::from_secs(90))
+        .wait_for_text("w:", Duration::from_secs(90))
         .unwrap_or_else(|_| {
             panic!(
                 "parked watching cue never appeared; screen:\n{}\n--- non-system messages ---\n{}",
@@ -116,10 +128,15 @@ async fn endline_park_is_markerless() {
                 harness.screen_contents()
             )
         });
+    // The status row's cue is the only "still running" on screen — the
+    // parked marker line itself stays a plain "w: X".
     let screen = harness.screen_contents();
     assert!(
-        !screen.contains("Worked for"),
-        "a park must write no marker; screen:\n{screen}"
+        screen
+            .lines()
+            .filter(|l| l.contains("w:"))
+            .all(|l| !l.contains("still running")),
+        "the parked marker carries no still-running suffix; screen:\n{screen}"
     );
 
     harness
@@ -142,14 +159,30 @@ async fn endline_park_is_markerless() {
     harness.update(Duration::from_millis(300));
     harness.inject_keys(b"g").expect("goto transcript top");
 
-    let single_marker = wait_until(Duration::from_secs(90), || {
+    // Two static markers: the park line unchanged above the promoted prompt
+    // and the new turn's final marker below it — both plain "w: X"
+    // lines (no still-running suffix; the bg command is still gated, so the
+    // status row legitimately shows "1 command still running" — scope the
+    // suffix check to the marker lines) — with NO cancelled marker anywhere
+    // (silent send-now cancel).
+    let two_markers = wait_until(Duration::from_secs(90), || {
         harness.update(Duration::from_millis(100));
         let screen = harness.screen_contents();
-        screen.matches("Worked for").count() == 1
+        // Positional: park marker ABOVE the promoted prompt ABOVE the final
+        // marker (screen text is row-major), both markers intact.
+        screen.matches("w:").count() == 2
+            && screen
+                .lines()
+                .filter(|l| l.contains("w:"))
+                .all(|l| !l.contains("still running"))
             && !screen.contains("Turn cancelled by user")
             && matches!(
-                (screen.find("hurry up please"), screen.find("Worked for")),
-                (Some(prompt), Some(fin)) if prompt < fin
+                (
+                    screen.find("w:"),
+                    screen.find("hurry up please"),
+                    screen.rfind("w:"),
+                ),
+                (Some(park), Some(prompt), Some(fin)) if park < prompt && prompt < fin
             )
     });
     assert!(

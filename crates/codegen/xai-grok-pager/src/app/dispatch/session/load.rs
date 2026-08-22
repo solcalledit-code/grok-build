@@ -1092,7 +1092,8 @@ pub(in crate::app::dispatch) fn handle_session_loaded(
         let deferred = crate::app::dispatch::session::lifecycle::apply_deferred_model_switch(
             agent,
             app.cli_effort_token.as_deref(),
-        );
+        )
+        .or_else(|| crate::app::dispatch::mode_pin_switch_for(agent));
         match (code_restored, restore_summary.as_deref()) {
             (true, Some(s)) => {
                 agent

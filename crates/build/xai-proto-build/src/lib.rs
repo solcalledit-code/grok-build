@@ -6,6 +6,35 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::{fs, iter};
 
+/// Strip the makefile target from a `--dependency_out` first line.
+///
+/// Handles both Unix (`/tmp/out.pb: dep...`) and Windows (`C:\tmp\out.pb: dep...`)
+/// targets by matching against the known descriptor path rather than the first `:`.
+fn strip_makefile_target<'a>(first_line: &'a str, desc_path: &Path, desc_arg: &str) -> Option<&'a str> {
+    let candidates = [
+        desc_arg.to_string(),
+        desc_path.to_string_lossy().into_owned(),
+        desc_path.to_string_lossy().replace('/', "\\"),
+        desc_path.to_string_lossy().replace('\\', "/"),
+    ];
+    for target in candidates {
+        let prefix = format!("{target}:");
+        if let Some(rest) = first_line.strip_prefix(&prefix) {
+            return Some(rest);
+        }
+    }
+    // Fallback: after a Windows drive letter (`X:`), find the next `:`.
+    let after_drive = if first_line.len() >= 2
+        && first_line.as_bytes()[0].is_ascii_alphabetic()
+        && first_line.as_bytes()[1] == b':'
+    {
+        &first_line[2..]
+    } else {
+        first_line
+    };
+    after_drive.split_once(':').map(|(_, rest)| rest)
+}
+
 /// Find the protoc well-known types include directory.
 ///
 /// When PROTOC is set (e.g., in Bazel), the include directory is typically
@@ -126,11 +155,28 @@ impl XaiProtoBuilder {
         }
 
         // Can only process one input file when using --dependency_out=FILE.
-        for proto in protos {
+        //
+        // Use temp files rather than /dev/stdout + /dev/null: those Unix device
+        // paths do not exist on Windows, and protoc fails with
+        // "/dev/stdout: No such file or directory".
+        for (idx, proto) in protos.into_iter().enumerate() {
+            let tmp = tempfile::TempDir::new().context("create temp dir for protoc deps")?;
+            let dep_path = tmp.path().join("deps.d");
+            let desc_path = tmp.path().join("out.pb");
+            // protoc on Windows is happier with forward slashes in out-paths.
+            let dep_arg = dep_path
+                .to_str()
+                .context("dep path not UTF-8")?
+                .replace('\\', "/");
+            let desc_arg = desc_path
+                .to_str()
+                .context("desc path not UTF-8")?
+                .replace('\\', "/");
+
             let mut command = Command::new(protoc.unwrap_or(Path::new("protoc")));
             command
-                .arg("--dependency_out=/dev/stdout")
-                .arg("--descriptor_set_out=/dev/null");
+                .arg(format!("--dependency_out={dep_arg}"))
+                .arg(format!("--descriptor_set_out={desc_arg}"));
 
             // Add protoc's well-known types include directory first (if found).
             // This is needed for Bazel sandboxed builds where protoc and its
@@ -150,36 +196,48 @@ impl XaiProtoBuilder {
 
             command.stdin(Stdio::null());
             command.stderr(Stdio::inherit());
+            command.stdout(Stdio::null());
 
-            let output = command.output().context("protoc command failed")?;
-            if !output.status.success() {
-                return Err(anyhow::anyhow!("protoc command failed"));
+            let status = command
+                .status()
+                .with_context(|| format!("protoc spawn failed for proto index {idx}"))?;
+            if !status.success() {
+                return Err(anyhow::anyhow!("protoc command failed for {proto:?}"));
             }
 
-            let output =
-                String::from_utf8(output.stdout).context("protoc command output not UTF-8")?;
+            let output = fs::read_to_string(&dep_path)
+                .with_context(|| format!("read protoc deps from {}", dep_path.display()))?;
 
+            // Makefile-style: `<target>: <deps...>`. On Windows the target is an
+            // absolute path containing `:`, so strip a known target prefix rather
+            // than splitting on the first colon.
             let mut lines = output.lines();
             let first_line = lines.next().context("protoc command output is empty")?;
-            let prefix = "/dev/null:";
-            let rem = first_line.strip_prefix(prefix).with_context(|| {
-                format!("protoc command output must start with /dev/null: {output:?}")
-            })?;
+            let rem = strip_makefile_target(first_line, &desc_path, &desc_arg).with_context(
+                || format!("protoc dependency_out missing target prefix: {output:?}"),
+            )?;
             for line in iter::once(rem).chain(lines) {
-                let line = line.trim();
-                let line = line.strip_suffix("\\").unwrap_or(line);
-                // Depending on absolute paths like
-                // /Users/user/homebrew/Cellar/protobuf/29.1/include/google/protobuf/timestamp.proto
-                // is valid, but we want to have output more deterministic.
-                if line.contains("/include/google/protobuf/") {
-                    continue;
-                }
+                // A single line may list multiple space-separated deps.
+                for token in line.split_whitespace() {
+                    let token = token.strip_suffix('\\').unwrap_or(token).trim();
+                    if token.is_empty() {
+                        continue;
+                    }
+                    // Depending on absolute paths like
+                    // /Users/user/homebrew/Cellar/protobuf/29.1/include/google/protobuf/timestamp.proto
+                    // is valid, but we want to have output more deterministic.
+                    // Also skip Windows well-known includes (...\include\google\protobuf\...).
+                    let normalized = token.replace('\\', "/");
+                    if normalized.contains("/include/google/protobuf/") {
+                        continue;
+                    }
 
-                if !fs::exists(line)? {
-                    return Err(anyhow::anyhow!("dependency file not found: {line}"));
-                }
+                    if !fs::exists(token).with_context(|| format!("stat dep {token}"))? {
+                        return Err(anyhow::anyhow!("dependency file not found: {token}"));
+                    }
 
-                println!("cargo:rerun-if-changed={line}");
+                    println!("cargo:rerun-if-changed={token}");
+                }
             }
         }
 

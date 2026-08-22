@@ -30,7 +30,7 @@ const UPGRADE_CTA_ROWS: u16 = 2;
 
 const HERO_SUBTITLE: &str = "Thanks for trying Grok Build, give feedback with /feedback!";
 
-use super::{PROMPT_HEIGHT, VERSION_GAP};
+use super::PROMPT_HEIGHT;
 
 /// Rows the "thanks" subtitle occupies. Hidden when the in-box info slot
 /// (changelog / announcement) is shown, to keep the box compact.
@@ -108,12 +108,11 @@ pub(super) fn compute_hero_box(
 ) -> WelcomeLayout {
     let zero = Rect::default();
     let tip_gap = if tip_height > 0 { 1u16 } else { 0 };
-    let fixed_below = WelcomeLayout::fixed_below(tip_height);
 
     // Column widths are height-independent, so derive them once and reuse for
     // both the measurement and the rects: `hero_info.width == info_slot_width`,
-    // i.e. measured == drawn.
-    let box_width = content_area.width.saturating_sub(6).min(120);
+    // i.e. measured == drawn. Slight side inset only (edge-hug).
+    let box_width = content_area.width.saturating_sub(2).min(120);
     let inner_width = box_width.saturating_sub(2);
     let left_col_width = left_col_width();
     let right_width = inner_width.saturating_sub(left_col_width);
@@ -135,41 +134,10 @@ pub(super) fn compute_hero_box(
     let hero_box_height = 2 + V_PAD * 2 + inner_height;
 
     let gap_after_error = if error_height > 0 { 1 } else { 0 };
-    let fixed_above = gap_after_error + error_height;
 
-    // Top padding for vertical centering (use the default menu height so the
-    // logo position stays constant regardless of picker/focus state).
-    let default_menu_height = 4u16;
-    let default_inner = logo_rows.max(right_col_height(default_menu_height, info_height));
-    let default_hero = 2 + V_PAD * 2 + default_inner;
-    let remaining = content_area.height.saturating_sub(fixed_above);
-    let top_pad = remaining
-        .saturating_sub(default_hero)
-        .saturating_sub(fixed_below)
-        / 3;
-    // Centering derives top_pad from the default-menu box, but the fit gate
-    // (min_content_height) sizes for the actual box with no pad. Clamp to the
-    // real slack so a taller-than-default menu can't push the rows below the
-    // box off the bottom at the tight boundary.
-    let top_pad = top_pad.min(
-        content_area
-            .height
-            .saturating_sub(fixed_above + hero_box_height + 1 + fixed_below),
-    );
-
-    let [
-        _,
-        _,
-        error,
-        hero_box_slot,
-        _,
-        tip,
-        _,
-        prompt,
-        _,
-        version_slot,
-    ] = Layout::vertical([
-        Constraint::Length(top_pad),
+    // No vertical centering — hero packs to the top; Min flex below keeps the
+    // prompt on the bottom edge (edge-hug, matching the agent view).
+    let [_, error, hero_box_slot, _, tip, _, prompt] = Layout::vertical([
         Constraint::Length(gap_after_error),
         Constraint::Length(error_height),
         Constraint::Length(hero_box_height),
@@ -177,10 +145,15 @@ pub(super) fn compute_hero_box(
         Constraint::Length(tip_height),
         Constraint::Length(tip_gap),
         Constraint::Length(PROMPT_HEIGHT),
-        Constraint::Length(VERSION_GAP),
-        Constraint::Length(1),
     ])
     .areas(content_area);
+    // Version/meta paints on the top row of the borderless prompt band.
+    let version_slot = Rect {
+        x: prompt.x,
+        y: prompt.y,
+        width: prompt.width,
+        height: 1.min(prompt.height),
+    };
 
     // Horizontally center the hero box (`box_width` derived above).
     let [_, hero_box, _] = Layout::horizontal([

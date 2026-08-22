@@ -149,6 +149,10 @@ impl AgentViewLayout {
     /// is force-suppressed on short terminals on the same `SHORT_TERMINAL_ROWS`
     /// rule as the CTA row.
     /// When `startup_warning_height` is 0, the startup warning area is omitted.
+    /// When `status_bar_height` is 0, the top status bar (branch/cwd/context)
+    /// is omitted so content can start at the top edge.
+    /// When `shortcuts_height` is 0, the bottom shortcuts bar is omitted so
+    /// the prompt can sit on the bottom edge.
     /// `prompt_gap` is 0 or 1 — controls the gap row between turn status
     /// (or scrollback) and the prompt widget.
     /// `timeline_width` reserves rail columns for the timeline sidebar in
@@ -174,6 +178,7 @@ impl AgentViewLayout {
         prompt_gap: u16,
         voice_recording_height: u16,
         shortcuts_height: u16,
+        status_bar_height: u16,
         compact: bool,
     ) -> Self {
         let outer_vpad = layout_cfg.eff_outer_vpad(compact);
@@ -200,13 +205,22 @@ impl AgentViewLayout {
             bottom_vpad,
         ));
         let inner_area = outer_block.inner(area);
-        let mut constraints = vec![
-            Constraint::Length(1), // StatusBar
-        ];
+        let mut constraints = Vec::new();
+        if status_bar_height > 0 {
+            constraints.push(Constraint::Length(status_bar_height));
+        }
         if startup_warning_height > 0 {
             constraints.push(Constraint::Length(startup_warning_height));
         }
-        let pane_gap = if top_vpad == 0 { 0u16 } else { 1 };
+        // Gap below the top chrome only when there is top chrome or padding;
+        // zero-padding + no status bar keeps scrollback on the top edge.
+        let pane_gap = if top_vpad == 0 && status_bar_height == 0 {
+            0u16
+        } else if top_vpad == 0 {
+            0u16
+        } else {
+            1
+        };
         if tasks_height > 0 {
             constraints.push(Constraint::Length(pane_gap));
             constraints.push(Constraint::Length(tasks_height));
@@ -219,8 +233,14 @@ impl AgentViewLayout {
             constraints.push(Constraint::Length(pane_gap));
             constraints.push(Constraint::Length(todo_height));
         }
-        let status_gap = if top_vpad == 0 { 0u16 } else { 1 };
-        constraints.push(Constraint::Length(status_gap));
+        let status_gap = if top_vpad == 0 || status_bar_height == 0 {
+            0u16
+        } else {
+            1
+        };
+        if status_gap > 0 {
+            constraints.push(Constraint::Length(status_gap));
+        }
         constraints.push(Constraint::Min(5));
         if btw_height > 0 {
             constraints.push(Constraint::Length(1));
@@ -253,15 +273,28 @@ impl AgentViewLayout {
             constraints.push(Constraint::Length(voice_recording_height));
         }
         constraints.push(Constraint::Length(prompt_height));
-        let shortcuts_gap = if bottom_vpad == 0 { 0u16 } else { 1 };
+        // No gap or row when the shortcuts bar is hidden — prompt sits on the
+        // bottom edge (modulo outer bottom padding).
+        let shortcuts_gap = if bottom_vpad == 0 || shortcuts_height == 0 {
+            0u16
+        } else {
+            1
+        };
         if shortcuts_gap > 0 {
             constraints.push(Constraint::Length(shortcuts_gap));
         }
-        constraints.push(Constraint::Length(shortcuts_height));
+        if shortcuts_height > 0 {
+            constraints.push(Constraint::Length(shortcuts_height));
+        }
         let chunks = Layout::vertical(constraints).split(inner_area);
         let mut i = 0;
-        let status_bar = chunks[i];
-        i += 1;
+        let status_bar = if status_bar_height > 0 {
+            let r = chunks[i];
+            i += 1;
+            r
+        } else {
+            Rect::default()
+        };
         let startup_warnings = if startup_warning_height > 0 {
             let r = chunks[i];
             i += 1;
@@ -293,7 +326,9 @@ impl AgentViewLayout {
         } else {
             Rect::default()
         };
-        i += 1;
+        if status_gap > 0 {
+            i += 1;
+        }
         let scrollback = chunks[i];
         i += 1;
         let btw = if btw_height > 0 {
@@ -359,7 +394,11 @@ impl AgentViewLayout {
         if shortcuts_gap > 0 {
             i += 1;
         }
-        let shortcuts = chunks[i];
+        let shortcuts = if shortcuts_height > 0 {
+            chunks[i]
+        } else {
+            Rect::default()
+        };
         let scrollbar_x = area.right().saturating_sub(scrollbar_cfg.gap_right + 1);
         let timeline_width = if scrollbar_cfg.enabled {
             timeline_width
@@ -373,7 +412,17 @@ impl AgentViewLayout {
             scrollbar_x.saturating_sub(scrollbar_cfg.gap_left)
         };
         let scrollback_right = scrollback.x + scrollback.width;
+        let hpad_right = layout_cfg.eff_hpad_right(compact);
+        // Prefer parking the scrollbar in outer right padding when it fits.
+        // When outer right padding is 0 (edge-hug) and there is no timeline
+        // rail, do *not* permanently carve a blank last column for the track —
+        // that left a dead strip on the far right that looked like leftover
+        // terminal-scrollbar chrome. Overlay the in-app scrollbar on the last
+        // content column instead; `render_scrollbar` already no-ops when
+        // content fits the viewport.
         let scrollback_content = if !scrollbar_cfg.enabled || content_end_x >= scrollback_right {
+            scrollback
+        } else if timeline_width == 0 && hpad_right == 0 {
             scrollback
         } else {
             Rect {
@@ -2122,6 +2171,7 @@ mod tests {
             0,
             0,
             1,
+            1,
             false,
         )
     }
@@ -2155,8 +2205,115 @@ mod tests {
             0,
             0,
             1,
+            1,
             false,
         )
+    }
+    #[test]
+    fn chrome_free_layout_hugs_edges() {
+        let area = Rect::new(0, 0, 80, 40);
+        let layout_cfg = LayoutConfig {
+            outer_vpad: 0,
+            outer_hpad_left: 0,
+            outer_hpad_right: 0,
+            block_pad_left: 1,
+            block_pad_right: 0,
+        };
+        let no_scrollbar = ScrollbarConfig {
+            enabled: false,
+            ..ScrollbarConfig::default()
+        };
+        let layout = AgentViewLayout::compute(
+            area,
+            &layout_cfg,
+            &no_scrollbar,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0, // no shortcuts bar
+            0, // no status bar
+            false,
+        );
+        assert_eq!(layout.status_bar, Rect::default());
+        assert_eq!(layout.shortcuts, Rect::default());
+        assert_eq!(layout.scrollback.x, 0, "scrollback should start at left edge");
+        assert_eq!(layout.scrollback.y, 0, "scrollback should start at top edge");
+        assert_eq!(
+            layout.scrollback_content.width, layout.scrollback.width,
+            "no scrollbar gutter carve-out"
+        );
+        assert_eq!(
+            layout.prompt.y + layout.prompt.height,
+            area.height,
+            "prompt should sit on the bottom edge"
+        );
+    }
+
+    /// Edge-hug + enabled scrollbar must not leave a permanent blank column
+    /// on the far right (the old "host scrollbar gutter" look). The in-app
+    /// track overlays the last content column instead.
+    #[test]
+    fn edge_hug_overlays_scrollbar_without_dead_gutter() {
+        let area = Rect::new(0, 0, 80, 40);
+        let layout_cfg = LayoutConfig {
+            outer_vpad: 0,
+            outer_hpad_left: 0,
+            outer_hpad_right: 0,
+            block_pad_left: 1,
+            block_pad_right: 0,
+        };
+        let scrollbar_cfg = ScrollbarConfig {
+            enabled: true,
+            gap_left: 0,
+            gap_right: 0,
+            ..ScrollbarConfig::default()
+        };
+        let layout = AgentViewLayout::compute(
+            area,
+            &layout_cfg,
+            &scrollbar_cfg,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            false,
+        );
+        assert_eq!(
+            layout.scrollback_content.width, layout.scrollback.width,
+            "edge-hug must not carve a permanent scrollbar gutter"
+        );
+        assert_eq!(
+            layout.scrollback_content.width, area.width,
+            "content should use the full terminal width"
+        );
+        assert_eq!(
+            layout.scrollbar_x,
+            area.width - 1,
+            "in-app scrollbar still targets the last column (overlay)"
+        );
     }
     #[test]
     fn timeline_rail_replaces_the_scrollbar_column() {

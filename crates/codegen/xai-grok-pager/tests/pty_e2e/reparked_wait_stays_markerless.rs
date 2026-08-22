@@ -134,19 +134,25 @@ async fn reparked_wait_stays_markerless() {
     // Everything downstream is scripted — release the id-extraction hold.
     std::fs::write(&id_ready_flag, b"ready").expect("release id-extraction hold");
 
-    let park_one = wait_until(Duration::from_secs(90), || {
-        harness.update(Duration::from_millis(100));
-        let screen = harness.screen_contents();
-        screen.contains("1 command still running")
-            && screen.contains("send a message to interrupt")
-            && !screen.contains("Worked for")
-    });
-    assert!(
-        park_one,
-        "park #1 must show the parked cue with no marker; screen:\n{}\n--- non-system messages ---\n{}",
-        harness.screen_contents(),
-        dump_non_system_messages(&content.request_bodies())
-    );
+    // Park #1 marker (plain "w: X" — no still-running suffix).
+    harness
+        .wait_for_text("w:", Duration::from_secs(90))
+        .unwrap_or_else(|_| {
+            panic!(
+                "park #1 marker never appeared; screen:\n{}\n--- non-system messages ---\n{}",
+                harness.screen_contents(),
+                dump_non_system_messages(&content.request_bodies())
+            )
+        });
+    // The parked status row carries the still-running story instead.
+    harness
+        .wait_for_text("1 command still running", Duration::from_secs(30))
+        .unwrap_or_else(|_| {
+            panic!(
+                "parked watching cue never appeared; screen:\n{}",
+                harness.screen_contents()
+            )
+        });
 
     harness
         .wait_for_text(MIDWORK, Duration::from_secs(60))
@@ -170,8 +176,7 @@ async fn reparked_wait_stays_markerless() {
 
     let park_two = wait_until(Duration::from_secs(30), || {
         harness.update(Duration::from_millis(100));
-        let screen = harness.screen_contents();
-        screen.contains("1 command still running") && !screen.contains("Worked for")
+        harness.screen_contents().matches("w:").count() == 2
     });
     assert!(
         park_two,
@@ -179,10 +184,32 @@ async fn reparked_wait_stays_markerless() {
         harness.screen_contents()
     );
     let screen = harness.screen_contents();
-    // U+2800–U+28FF = the braille spinner glyphs.
+
+    // Screen text is row-major: marker, content, re-pushed marker in order.
+    let first_marker = screen.find("w:").expect("first marker");
     let midwork_at = screen
         .rfind(MIDWORK)
         .expect("between-parks content on screen");
+    let second_marker = screen.rfind("w:").expect("re-pushed marker");
+    assert!(
+        first_marker < midwork_at && midwork_at < second_marker,
+        "expected marker, content, then the re-pushed marker in order; screen:\n{screen}"
+    );
+    // The still-running story lives in the status row, not the transcript:
+    // no "w:" line carries the suffix (line-scoped like the sibling
+    // suites — other surfaces may legitimately use the phrase).
+    assert!(
+        screen
+            .lines()
+            .filter(|l| l.contains("w:"))
+            .all(|l| !l.contains("still running")),
+        "no marker line may carry the still-running suffix; screen:\n{screen}"
+    );
+    assert!(
+        screen.contains("1 command still running"),
+        "the parked status row keeps the still-running cue during park #2; screen:\n{screen}"
+    );
+    // The parked look still hides spinner and chrome.
     let below_midwork = &screen[midwork_at..];
     assert!(
         !below_midwork

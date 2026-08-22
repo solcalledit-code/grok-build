@@ -46,6 +46,11 @@ const THEME_CHOICES: &[EnumChoice] = &[
         description: "Follow system dark/light appearance.",
     },
     EnumChoice {
+        canonical: "grokgrey",
+        display: "Grok Blue",
+        description: "Pure black canvas with magenta accent. Default.",
+    },
+    EnumChoice {
         canonical: "groknight",
         display: "Grok Night",
         description: "Neutral dark with magenta accent.",
@@ -92,9 +97,8 @@ const THEME_CHOICES: &[EnumChoice] = &[
 // it lives on its own `plan_mode` setting.
 // ---------------------------------------------------------------------------
 
-// Choice order: safe → classifier → unsafe (Default → Ask → Auto → Always approve).
-// "Always approve" at the end creates a speed bump against
-// accidental selection.
+// Choice order: safe → classifier → unsafe (Default → Ask → Auto → YOLO).
+// YOLO at the end creates a speed bump against accidental selection.
 const PERMISSION_MODE_CHOICES: &[EnumChoice] = &[
     // "default" = agent's default behavior. Same as "ask" at runtime;
     // distinct on disk and in the modal indicator.
@@ -115,7 +119,7 @@ const PERMISSION_MODE_CHOICES: &[EnumChoice] = &[
     },
     EnumChoice {
         canonical: "always-approve",
-        display: "Always approve",
+        display: "YOLO",
         description: "Auto-approve every tool action. Skips ALL permission prompts.",
     },
 ];
@@ -479,6 +483,11 @@ const VOICE_STT_LANGUAGE_CHOICES: &[EnumChoice] = &[
 /// the user can pair any theme with any system-appearance bucket.
 const CONCRETE_THEME_CHOICES: &[EnumChoice] = &[
     EnumChoice {
+        canonical: "grokgrey",
+        display: "Grok Blue",
+        description: "Pure black canvas with magenta accent. Default.",
+    },
+    EnumChoice {
         canonical: "groknight",
         display: "Grok Night",
         description: "Neutral dark with magenta accent.",
@@ -718,8 +727,8 @@ pub fn default_settings() -> Vec<SettingMeta> {
                 "light",
             ],
             kind: SettingKind::Enum {
-                // `Option<String>` — `None` resolved to "groknight".
-                default: "groknight",
+                // `Option<String>` — `None` resolved to "grokgrey".
+                default: "grokgrey",
                 choices: THEME_CHOICES,
                 supports_preview: true,
             },
@@ -734,8 +743,8 @@ pub fn default_settings() -> Vec<SettingMeta> {
             description: "Theme to use when the system is in dark mode (only with theme=auto).",
             keywords: &["auto", "dark", "theme", "system", "appearance", "night"],
             kind: SettingKind::Enum {
-                // `Option<String>` — `None` falls back to "groknight".
-                default: "groknight",
+                // `Option<String>` — `None` falls back to "grokgrey".
+                default: "grokgrey",
                 choices: CONCRETE_THEME_CHOICES,
                 supports_preview: true,
             },
@@ -795,8 +804,7 @@ pub fn default_settings() -> Vec<SettingMeta> {
             label: "Permission mode",
             description: "Default uses the agent's built-in behavior; \
                           Ask prompts for each tool action; \
-                          Auto uses an LLM classifier for risky tools; \
-                          Always approve grants all permissions automatically.",
+                          YOLO grants all permissions automatically.",
             keywords: &[
                 "permission",
                 "approve",

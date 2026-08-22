@@ -1233,6 +1233,7 @@ pub(super) mod paste_key_tests {
             0,
             0,
             1,
+            1,
             false,
         );
         assert!(layout.prompt.y + layout.prompt.height <= area.height);

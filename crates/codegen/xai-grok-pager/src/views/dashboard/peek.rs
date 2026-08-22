@@ -504,8 +504,8 @@ fn paint_peek_config_badge(
         });
     } else if panel.auto_approve {
         flags.push(PromptFlag {
-            text: "always-approve",
-            color: None,
+            text: "YOLO",
+            color: Some(theme.accent_yolo),
             bold: false,
         });
     } else if panel.auto {
@@ -534,7 +534,15 @@ fn paint_peek_config_badge(
         width: area.width.saturating_sub(2),
         height: 1,
     };
-    reply.render_info_line(buf, info_rect, &info, theme.bg_base, theme, panel.focused);
+    reply.render_info_line(
+        buf,
+        info_rect,
+        &info,
+        theme.bg_base,
+        theme,
+        panel.focused,
+        false,
+    );
 }
 
 /// Render the peek panel inline in place of the dispatch input.
@@ -1397,8 +1405,8 @@ mod tests {
             "model on bottom border: {bottom:?}"
         );
         assert!(
-            bottom.contains("always-approve"),
-            "always-approve flag: {bottom:?}"
+            bottom.contains("YOLO"),
+            "YOLO flag: {bottom:?}"
         );
 
         // Pending-question (approval) mode → badge still painted.
@@ -1424,7 +1432,7 @@ mod tests {
         plain.auto_approve = false;
         let plain_bottom = badge_row(&plain, 6);
         assert!(
-            !plain_bottom.contains("always-approve"),
+            !plain_bottom.contains("YOLO"),
             "no flag without yolo: {plain_bottom:?}",
         );
 
@@ -1451,16 +1459,16 @@ mod tests {
             "plan flag must show in plan+yolo: {plan_yolo_bottom:?}",
         );
         assert!(
-            !plan_yolo_bottom.contains("always-approve") && !plan_yolo_bottom.contains("auto"),
-            "plan suppresses always-approve and auto: {plan_yolo_bottom:?}",
+            !plan_yolo_bottom.contains("YOLO") && !plan_yolo_bottom.contains("auto"),
+            "plan suppresses YOLO and auto: {plan_yolo_bottom:?}",
         );
 
-        // Yolo without plan → `always-approve` (and it wins over auto).
+        // Yolo without plan → `YOLO` (and it wins over auto).
         planp.plan_mode = false;
         let yolo_bottom = badge_row(&planp, 6);
         assert!(
-            yolo_bottom.contains("always-approve") && !yolo_bottom.contains("auto"),
-            "always-approve shows once plan is off and wins over auto: {yolo_bottom:?}",
+            yolo_bottom.contains("YOLO") && !yolo_bottom.contains("auto"),
+            "YOLO shows once plan is off and wins over auto: {yolo_bottom:?}",
         );
     }
 

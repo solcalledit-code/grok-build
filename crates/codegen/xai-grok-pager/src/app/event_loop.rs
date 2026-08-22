@@ -916,11 +916,9 @@ pub(crate) async fn run(
     app.default_yolo = launch_yolo.yolo;
     // Gated launch-auto (CLI `--permission-mode auto` or config). Hoisted so it can
     // be re-applied after `load_initial_ui_config()` replaces `current_ui` below.
-    let launch_auto = xai_grok_shell::util::config::effective_auto_for_launch(
-        args.yolo,
-        args.permission_mode_flag.as_deref(),
-        remote_permission_mode,
-    );
+    // Fork: Auto is not a visible mode. Keep launch-auto off so the UI
+    // never starts on Auto even if config/CLI/remote would request it.
+    let launch_auto = false;
     if launch_auto {
         app.current_ui.permission_mode = Some("auto".into());
     }

@@ -599,7 +599,7 @@ fn render_idle_hint(buf: &mut Buffer, area: Rect, theme: &Theme) {
     buf.set_span(area.x, area.y, &Span::styled(hint, style), area.width);
 }
 /// Render the one-line info bar directly below the prompt: the selected model,
-/// the active session mode (the Shift+Tab cycle: plan / always-approve / auto),
+/// the active session mode (the Shift+Tab cycle: plan / YOLO / auto),
 /// context usage (absolute + percentage), an `N queued` count when prompts
 /// are waiting behind a running turn, and the full-transcript shortcut hint
 /// (`transcript_hint`: "ctrl+o transcript", or "/transcript" where Ctrl+O is
@@ -639,7 +639,7 @@ fn render_prompt_info(
         let mode_flag: Option<(&str, Color)> = if effective_plan {
             Some(("plan", theme.accent_plan))
         } else if agent.session.is_yolo() {
-            Some(("always-approve", theme.warning))
+            Some(("YOLO", theme.accent_yolo))
         } else if agent.session.is_auto() {
             Some(("auto", theme.accent_system))
         } else {
@@ -1051,7 +1051,7 @@ mod tests {
         let mut a = agent();
         let text = render(&a);
         assert!(!text.contains("plan"), "normal shows no flag: {text:?}");
-        assert!(!text.contains("always-approve"), "normal: {text:?}");
+        assert!(!text.contains("YOLO"), "normal: {text:?}");
         minimal_api::set_plan_mode_pending(&mut a, Some(true));
         assert!(render(&a).contains("plan"), "plan flag: {:?}", render(&a));
         minimal_api::set_plan_mode_pending(&mut a, None);
@@ -1059,7 +1059,7 @@ mod tests {
         minimal_api::set_yolo_mode_for_test(&mut a.session, true);
         minimal_api::set_auto_mode_for_test(&mut a.session, true);
         let text = render(&a);
-        assert!(text.contains("always-approve"), "yolo flag: {text:?}");
+        assert!(text.contains("YOLO"), "yolo flag: {text:?}");
         minimal_api::set_yolo_mode_for_test(&mut a.session, false);
         let text = render(&a);
         assert!(text.contains("auto"), "auto flag: {text:?}");

@@ -902,11 +902,88 @@ impl ScrollbackState {
             return false;
         }
         block.stop_hooks.push((event_name, hook_entries));
+        // Hook summary needs a visible row — re-surface an inline (zero-height)
+        // marker that had its duration painted on the agent message.
+        block.inline = false;
         if !entry.display_mode_pinned {
             entry.display_mode = DisplayMode::Collapsed;
         }
         entry.invalidate_cache();
         self.mark_structurally_dirty(id);
+        true
+    }
+
+    /// Attach a compact turn footer (`w:Xs` or `complete`) to a tail agent
+    /// message so it paints under the timestamp on the message's last line.
+    /// Returns `true` when attached (caller keeps a zero-height inline
+    /// SessionEvent marker).
+    pub fn attach_work_footer_to_tail_agent(&mut self, label: String) -> bool {
+        let Some(entry) = self.last_mut() else {
+            return false;
+        };
+        let RenderBlock::AgentMessage(ref mut msg) = entry.block else {
+            return false;
+        };
+        msg.set_work_footer(label);
+        entry.invalidate_cache();
+        // Searchable text may pick up the footer label via the block.
+        self.bump_content_generation();
+        true
+    }
+
+    /// Fold a turn completion into a tail-adjacent parked "Worked for X"
+    /// marker from the same prompt turn: the parked row already IS the
+    /// turn's boundary, so it takes the final elapsed + stop hooks in place
+    /// (unparked) instead of an identical row stacking beneath it. Returns
+    /// `false` (caller pushes a fresh marker) when the tail doesn't match,
+    /// the event isn't a completion (a failure/cancel is a different
+    /// outcome), or minimal mode already committed the row — print-once: an
+    /// in-place mutation would never reach the terminal.
+    pub fn fold_completion_into_tail_parked_marker(
+        &mut self,
+        event: &super::blocks::SessionEvent,
+        stop_hooks: &[(String, Vec<super::blocks::tool::HookRunEntry>)],
+        prompt_id: Option<&str>,
+    ) -> bool {
+        use super::blocks::SessionEvent;
+        // `is_none` also keeps `None` from matching a pid-less parked marker.
+        if prompt_id.is_none() || !matches!(event, SessionEvent::TurnCompleted { .. }) {
+            return false;
+        }
+        let tail_match = self.last().and_then(|entry| match &entry.block {
+            RenderBlock::SessionEvent(b) if b.parked && b.prompt_id.as_deref() == prompt_id => {
+                Some(entry.id)
+            }
+            _ => None,
+        });
+        let Some(id) = tail_match else {
+            return false;
+        };
+        if self.is_committed(id) {
+            return false;
+        }
+        let Some(entry) = self.entries.get_mut(&id) else {
+            return false;
+        };
+        let RenderBlock::SessionEvent(ref mut b) = entry.block else {
+            return false;
+        };
+        b.event = event.clone();
+        b.parked = false;
+        b.stop_hooks = stop_hooks.to_vec();
+        // Parked markers are always visible rows; folding never makes them
+        // inline (the park boundary itself is the transcript cue).
+        b.inline = false;
+        // A hook-carrying marker rests Collapsed (the right-justified summary)
+        // on every sibling path — fresh pushes via `default_display_mode` and
+        // `attach_stop_hooks_to_marker` — so the fold matches.
+        if b.has_stop_hook_content() && !entry.display_mode_pinned {
+            entry.display_mode = DisplayMode::Collapsed;
+        }
+        entry.invalidate_cache();
+        self.mark_structurally_dirty(id);
+        // The marker's searchable text changed (parked elapsed → final).
+        self.bump_content_generation();
         true
     }
 

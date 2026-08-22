@@ -243,6 +243,46 @@ pub fn context_bar_line_for_session(
     }
 }
 
+/// Two-line context stack for the prompt row (right edge):
+///
+/// ```text
+/// 123k
+/// /500k
+/// ```
+///
+/// Used tokens on top, total on the bottom with a leading slash. Compact
+/// suffixes are lowercase (`k`/`m`). Returns `(used, total_with_slash, color)`
+/// or `None` when token data is unavailable / suppressed for gateway chat.
+pub fn context_stack_lines(
+    used_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    theme: &Theme,
+    gateway_chat: bool,
+) -> Option<(String, String, Color)> {
+    if gateway_chat {
+        return None;
+    }
+    let used = used_tokens?;
+    let total = total_tokens.filter(|&t| t > 0)?;
+    let used_s = fmt_tokens(used).to_lowercase();
+    let total_s = format!("/{}", fmt_tokens(total).to_lowercase());
+    let pct = xai_token_estimation::usage_percentage(used, total);
+    let breakpoints = default_breakpoints(theme);
+    let color = crate::theme::quantize(blend_color(pct, &breakpoints));
+    Some((used_s, total_s, color))
+}
+
+/// Columns to reserve to the right of the prompt for [`context_stack_lines`]
+/// (includes a 1-col gap between the typing box and the stack).
+pub fn context_stack_reserve_width(used_line: &str, total_line: &str) -> u16 {
+    use unicode_width::UnicodeWidthStr;
+    let col_w = used_line
+        .width()
+        .max(total_line.width())
+        .max(5) as u16;
+    col_w + 1 // gap
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -250,6 +290,21 @@ pub fn context_bar_line_for_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_stack_puts_total_on_bottom_with_slash() {
+        let theme = Theme::current();
+        let (used, total, _) =
+            context_stack_lines(Some(12_000), Some(500_000), &theme, false).expect("tokens");
+        assert_eq!(used, "12k");
+        assert_eq!(total, "/500k");
+    }
+
+    #[test]
+    fn context_stack_suppressed_for_gateway_chat() {
+        let theme = Theme::current();
+        assert!(context_stack_lines(Some(1_000), Some(500_000), &theme, true).is_none());
+    }
 
     #[test]
     fn test_fmt_pct5_under_10() {

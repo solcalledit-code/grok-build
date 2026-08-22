@@ -7,8 +7,10 @@ use crate::views::prompt_widget::{PromptInfo, PromptStyle, PromptWidget};
 
 use super::WelcomePromptFocus;
 
-pub fn prompt_inset(compact: bool) -> u16 {
-    if compact { 0 } else { 2 }
+/// Side inset for welcome content bands (menu, tip, prompt). Always 0 so the
+/// typing row edge-hugs like the agent view; chrome pads live inside the widget.
+pub fn prompt_inset(_compact: bool) -> u16 {
+    0
 }
 
 /// Render the welcome prompt using the shared PromptWidget.
@@ -28,20 +30,27 @@ pub fn render_prompt(
     Option<crate::terminal::overlay::PostFlush>,
 ) {
     let focused = focus == WelcomePromptFocus::Focused;
+    // Borderless like the agent view: model/mode on the meta row above typing
+    // so the caret sits as low as possible. Version badge is painted by the
+    // caller on that same meta row (left side).
     let style = PromptStyle {
         focused,
         show_prefix: true,
-        vpad_top: 1,
+        vpad_top: 0,
         compact,
         chrome: true,
         chrome_pad_left: pad_left,
         chrome_pad_right: pad_right,
         placeholder_override: Some("Type a message..."),
+        show_accent_line: false,
+        show_borders: false,
+        title: None,
+        image_preview: true,
         ..PromptStyle::default()
     };
 
-    // Inset the prompt area so the selection box border sits over dark background.
-    // In compact mode, no inset (prompt_inset returns 0) to match session layout.
+    // Inset the prompt area for side padding (matches session chrome pads).
+    // In compact mode, no inset (prompt_inset returns 0).
     let inset = prompt_inset(compact);
     let inset_area = Rect {
         x: area.x + inset,

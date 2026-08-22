@@ -401,6 +401,15 @@ impl<'a> EntryRenderer<'a> {
         )
     }
 
+    /// Compact turn-duration label (`w:3.0s`) attached to an agent message,
+    /// painted on the last content line under the timestamp gutter.
+    fn agent_work_duration_label(&self) -> Option<String> {
+        match &self.entry.block {
+            RenderBlock::AgentMessage(b) => b.work_duration_label(),
+            _ => None,
+        }
+    }
+
     /// Width reserved for the timestamp on the right side of content lines.
     ///
     /// When > 0, content is wrapped at `content_width - reserved` so text
@@ -916,6 +925,8 @@ impl Renderable for EntryRenderer<'_> {
         let own_gutter = ts_reserved > 0 && bg_color.is_none() && content_area.width > ts_reserved;
 
         // Content lines — skip the first `content_skip` lines
+        let first_content_y = content_area.y + if vpad_top_visible { 1 } else { 0 };
+        let mut last_content_y: Option<u16> = None;
         for line in output.lines.iter().skip(content_skip as usize) {
             if row >= max_row {
                 break;
@@ -946,6 +957,7 @@ impl Renderable for EntryRenderer<'_> {
                 fill_bg_spaces(buf, gutter, line_bg.unwrap_or(self.fallback_bg()));
             }
 
+            last_content_y = Some(row);
             row += 1;
         }
 
@@ -953,13 +965,13 @@ impl Renderable for EntryRenderer<'_> {
         // Short format (h:mm AM/PM) by default; expands to full format
         // (HH:mm:ss | MMM DD) when the mouse hovers over the timestamp area.
         // Gated on appearance.show_timestamps (toggled via /timestamps).
+        let mut ts_x_end: Option<u16> = None;
         if self.appearance().show_timestamps
             && content_skip == 0
             && !output.is_empty()
             && self.should_show_timestamp()
             && let Some(ts) = self.entry.created_at
         {
-            let first_content_y = content_area.y + if vpad_top_visible { 1 } else { 0 };
             // Check if mouse is hovering the timestamp zone (rightmost 10 cols
             // of the first content row).
             let ts_hovered = self.mouse_pos.is_some_and(|(mx, my)| {
@@ -977,6 +989,30 @@ impl Renderable for EntryRenderer<'_> {
                 let ts_x = content_area.x + content_area.width - ts_width;
                 let ts_style = Style::default().fg(self.theme.gray);
                 buf.set_string_safe(ts_x, first_content_y, &ts_str, ts_style);
+                ts_x_end = Some(ts_x);
+            }
+        }
+
+        // Compact turn duration (`w:3.0s`) on the last content line, right-
+        // aligned under the timestamp gutter. Saves a separate marker row.
+        // On a single-line response (last == first) the label sits just left
+        // of the timestamp when both are present.
+        if let Some(dur_label) = self.agent_work_duration_label()
+            && let Some(last_y) = last_content_y
+            && last_y < max_row
+        {
+            let dur_width = dur_label.len() as u16;
+            if content_area.width > dur_width + 1 {
+                let mut dur_x = content_area.x + content_area.width - dur_width;
+                // Same row as timestamp: park duration immediately left of it.
+                if last_y == first_content_y
+                    && let Some(ts_x) = ts_x_end
+                    && ts_x > content_area.x + dur_width + 1
+                {
+                    dur_x = ts_x.saturating_sub(dur_width + 1);
+                }
+                let dur_style = Style::default().fg(self.theme.gray);
+                buf.set_string_safe(dur_x, last_y, &dur_label, dur_style);
             }
         }
 

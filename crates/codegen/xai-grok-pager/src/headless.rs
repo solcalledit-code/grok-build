@@ -802,11 +802,11 @@ pub async fn run_single_turn(
 
     agent_config.mode = xai_grok_shell::agent::config::AgentMode::Headless;
     agent_config.default_yolo_mode = options.yolo;
-    agent_config.default_auto_mode = xai_grok_shell::util::config::effective_auto_for_launch(
-        options.yolo,
-        options.permission_mode_flag.as_deref(),
-        None,
-    );
+    // Remote arg is None: the remote settings permission_mode soft-default is
+    // TUI-only; headless runs must not change permission behavior on a
+    // remote flag flip.
+    // Fork: Auto is not a visible mode; never seed sessions into it.
+    agent_config.default_auto_mode = false;
 
     apply_agent_flag(&options.agent, &mut agent_config);
 

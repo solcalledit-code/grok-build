@@ -1068,7 +1068,8 @@ pub(in crate::app::dispatch) fn handle_session_created(
             app.models = Some(m).into();
             agent.session.models = app.models.clone();
         }
-        let deferred = apply_deferred_model_switch(agent, app.cli_effort_token.as_deref());
+        let deferred = apply_deferred_model_switch(agent, app.cli_effort_token.as_deref())
+            .or_else(|| super::super::mode_pin_switch_for(agent));
         let deferred_mode = agent.deferred_session_mode.take();
         let cwd = agent.session.cwd.clone();
         if deferred.is_some() {
@@ -1176,7 +1177,8 @@ pub(in crate::app::dispatch) fn handle_worktree_session_created(
             "Worktree ready: {}",
             worktree_path.display()
         )));
-        let deferred = apply_deferred_model_switch(agent, app.cli_effort_token.as_deref());
+        let deferred = apply_deferred_model_switch(agent, app.cli_effort_token.as_deref())
+            .or_else(|| super::super::mode_pin_switch_for(agent));
         let deferred_mode = agent.deferred_session_mode.take();
         let cwd = agent.session.cwd.clone();
         if deferred.is_some() {

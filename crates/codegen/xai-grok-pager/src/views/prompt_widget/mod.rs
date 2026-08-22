@@ -8,11 +8,19 @@
 //!
 //! ## Visual (as rendered by agent view with chrome)
 //!
+//! Bordered (`show_borders`):
 //! ```text
-//!                                            ← top vpad (configurable)
+//!  ╭──────────────────────────────────────╮  ← top vpad / border
+//!  │ ❯ type here, text wraps              │  ← prefix + TextArea
+//!  │   continuation of long input...      │
+//!  ╰──────────── grok-3 · yolo ───────────╯  ← info on bottom border
+//! ```
+//!
+//! Borderless (agent view): info sits above the typing row so the caret
+//! lands as low as possible:
+//! ```text
+//!                    grok-3 · yolo           ← info (right-aligned)
 //!  ❯ type here, text wraps                   ← prefix + TextArea
-//!    continuation of long input...            ← TextArea continuation
-//!  grok-3 · yolo                             ← info line (optional)
 //! ```
 //!
 //! The accent line (┃) and selection box are rendered by the caller.
@@ -280,9 +288,19 @@ impl PromptStyle {
         }
     }
 
-    /// Info block height: rows reserved for the bottom divider line.
+    /// Info block height: one row for model/mode (bottom border when bordered,
+    /// meta row above the typing line when borderless).
     pub fn info_block(&self, has_info: bool) -> u16 {
-        if has_info { 1 } else { 0 } // bottom divider only
+        if has_info { 1 } else { 0 }
+    }
+
+    /// Whether the model/mode info row is painted *above* the textarea.
+    ///
+    /// Borderless chrome (agent view) puts info on top so the typing row is
+    /// the bottom-most line of the prompt band. Bordered chrome keeps the
+    /// classic bottom-divider placement.
+    pub fn info_on_top(&self, has_info: bool) -> bool {
+        self.chrome && !self.show_borders && has_info
     }
 
     /// Mode-tinted accent: the override (e.g. plan mode) when set,
@@ -297,7 +315,7 @@ impl PromptStyle {
     }
 }
 
-/// A flag displayed in the prompt info line (e.g., "plan", "always-approve").
+/// A flag displayed in the prompt info line (e.g., "plan", "YOLO").
 pub struct PromptFlag<'a> {
     /// Display text for the flag.
     pub text: &'a str,
@@ -315,7 +333,7 @@ pub struct PromptFlag<'a> {
 pub struct PromptInfo<'a> {
     /// Primary label to display on the info line (left side).
     pub model_name: &'a str,
-    /// Flags to display on the left side, joined by " · " (e.g., "plan", "always-approve").
+    /// Flags to display on the left side, joined by " · " (e.g., "plan", "YOLO").
     pub flags: &'a [PromptFlag<'a>],
     /// Whether multiline mode is active (shown right-aligned).
     pub multiline: bool,
@@ -506,6 +524,10 @@ pub struct PromptWidget {
     textarea_state: TextAreaState,
     /// Cached textarea render area from last draw (for mouse coordinate mapping).
     textarea_area: Rect,
+    /// Cached model-name rect from last info-line paint (click-to-toggle).
+    model_name_rect: Option<Rect>,
+    /// Mouse is over [`Self::model_name_rect`].
+    model_name_hovered: bool,
     /// @-completion file search state.
     pub file_search: FileSearchState,
     /// Pending request to open the line viewer.
@@ -610,6 +632,8 @@ impl PromptWidget {
             textarea,
             textarea_state: TextAreaState::default(),
             textarea_area: Rect::default(),
+            model_name_rect: None,
+            model_name_hovered: false,
             file_search: FileSearchState::new(cwd),
             pending_viewer_request: None,
             history_search: HistorySearchState::new(),
@@ -1494,8 +1518,9 @@ impl PromptWidget {
     /// How tall this widget wants to be, given the available width of the
     /// full prompt area (including chrome if enabled).
     ///
-    /// Height = vpad_top + textarea rows + vpad_info(1) + info line.
-    /// Clamped to max_height.
+    /// Height = vpad_top + textarea rows + info line (when present).
+    /// Info is above the text when borderless, below when bordered — the
+    /// reserved height is the same either way. Clamped to max_height.
     pub fn desired_height(
         &self,
         area_width: u16,
@@ -1535,6 +1560,32 @@ impl PromptWidget {
     /// Last rendered textarea area for mouse hit-testing.
     pub fn textarea_area(&self) -> Rect {
         self.textarea_area
+    }
+
+    /// Last rendered model-name rect on the info line (for click-to-toggle).
+    pub fn model_name_rect(&self) -> Option<Rect> {
+        self.model_name_rect
+    }
+
+    /// True when `(col, row)` is on the last-drawn model name.
+    pub fn model_name_contains(&self, col: u16, row: u16) -> bool {
+        self.model_name_rect
+            .is_some_and(|r| r.contains((col, row).into()))
+    }
+
+    /// Update hover on the model name. Returns `true` if the hover state changed.
+    pub fn update_model_name_hover(&mut self, col: u16, row: u16) -> bool {
+        let new = self.model_name_contains(col, row);
+        let changed = new != self.model_name_hovered;
+        self.model_name_hovered = new;
+        changed
+    }
+
+    /// Drop the cached model-name hit target (e.g. when the info line
+    /// is showing an override label like "editing queued").
+    pub fn clear_model_name_hit(&mut self) {
+        self.model_name_rect = None;
+        self.model_name_hovered = false;
     }
 
     /// Compute the content width inside the chrome (if any).
@@ -2914,6 +2965,7 @@ impl PromptWidget {
         voice: Option<VoicePromptOverlay>,
     ) -> PromptRenderResult {
         if area.height == 0 || area.width < 4 {
+            self.model_name_rect = None;
             return PromptRenderResult {
                 cursor_pos: None,
                 post_flush_escapes: None,
@@ -2928,6 +2980,8 @@ impl PromptWidget {
         } else {
             theme.prompt_border
         });
+
+        self.model_name_rect = None;
 
         // Fill entire area with fg + bg so every cell has RGB colors (needed for blending)
         buf.set_style(area, Style::default().fg(theme.text_primary).bg(bg));
@@ -2956,17 +3010,35 @@ impl PromptWidget {
             area
         };
 
-        // Split content: vpad_top + text + info_block
+        // Split content:
+        //   bordered:     vpad_top (top border) | text | info (bottom border)
+        //   borderless:   vpad_top | info (meta) | text   ← typing as low as possible
         let vpad_top = style.vpad_top;
-        let info_block = style.info_block(info.is_some());
-        let chunks = Layout::vertical([
-            Constraint::Length(vpad_top),
-            Constraint::Min(1),
-            Constraint::Length(info_block),
-        ])
-        .split(content_area);
+        let has_info = info.is_some();
+        let info_block = style.info_block(has_info);
+        let info_on_top = style.info_on_top(has_info);
+        let chunks = if info_on_top {
+            Layout::vertical([
+                Constraint::Length(vpad_top),
+                Constraint::Length(info_block),
+                Constraint::Min(1),
+            ])
+            .split(content_area)
+        } else {
+            Layout::vertical([
+                Constraint::Length(vpad_top),
+                Constraint::Min(1),
+                Constraint::Length(info_block),
+            ])
+            .split(content_area)
+        };
 
-        let text_area_rect = chunks[1];
+        let text_area_rect = if info_on_top { chunks[2] } else { chunks[1] };
+        let info_rect_chunk = if info_block > 0 {
+            Some(if info_on_top { chunks[1] } else { chunks[2] })
+        } else {
+            None
+        };
 
         // Top divider: ╭──────────╮
         if vpad_top > 0 && style.chrome && style.show_borders {
@@ -3239,49 +3311,110 @@ impl PromptWidget {
             }
         }
 
-        // Bottom divider: ╰──────────grok-3 · flags──╯
-        // Guard on actual allocated height, not requested `info_block`: during
-        // resize the layout may squeeze the info block to 0 rows, leaving
-        // chunks[2].y past the buffer boundary.
-        if info_block > 0 && style.chrome && style.show_borders && chunks[2].height > 0 {
-            let div_y = chunks[2].y;
-            let div_style = Style::default().fg(border_color).bg(bg);
-            let left_x = area.x;
-            let right_x = area.x + area.width.saturating_sub(1);
-            for x in area.x..area.x + area.width {
-                if let Some(cell) = buf.cell_mut((x, div_y)) {
-                    let ch = if x == left_x {
-                        '\u{2570}' // ╰
-                    } else if x == right_x {
-                        '\u{256f}' // ╯
-                    } else {
-                        '\u{2500}' // ─
-                    };
-                    cell.set_char(ch);
-                    cell.set_style(div_style);
+        // Info line: bottom border chrome (bordered) or meta row above text
+        // (borderless). Guard on allocated height — resize can squeeze the
+        // info chunk to 0 rows.
+        if let (Some(info), Some(info_chunk)) = (info, info_rect_chunk)
+            && info_chunk.height > 0
+            && style.chrome
+        {
+            let div_y = info_chunk.y;
+            if style.show_borders {
+                // Bottom divider: ╰──────────grok-3 · flags──╯
+                let div_style = Style::default().fg(border_color).bg(bg);
+                let left_x = area.x;
+                let right_x = area.x + area.width.saturating_sub(1);
+                for x in area.x..area.x + area.width {
+                    if let Some(cell) = buf.cell_mut((x, div_y)) {
+                        let ch = if x == left_x {
+                            '\u{2570}' // ╰
+                        } else if x == right_x {
+                            '\u{256f}' // ╯
+                        } else {
+                            '\u{2500}' // ─
+                        };
+                        cell.set_char(ch);
+                        cell.set_style(div_style);
+                    }
                 }
             }
-            // A blank info line still writes its padding spaces, which would punch holes in the divider it sits on.
-            if let Some(info) = info.filter(|i| !i.is_blank()) {
+            // Borderless meta row may carry a left-aligned session title
+            // (manual `/rename`). Shrink the right-aligned model/mode rect so
+            // the two never collide.
+            let title_for_meta = if info_on_top {
+                style
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+            } else {
+                None
+            };
+            let title_reserve = title_for_meta
+                .map(|t| {
+                    use unicode_width::UnicodeWidthStr;
+                    // Title + 2-col gap before the model block; cap so model
+                    // still has room to paint.
+                    let tw = t.width().min(content_area.width.saturating_sub(12) as usize) as u16;
+                    tw.saturating_add(2)
+                })
+                .unwrap_or(0);
+            if !info.is_blank() {
                 let info_rect = Rect {
-                    x: content_area.x,
+                    x: content_area.x + title_reserve,
                     y: div_y,
-                    width: content_area.width,
+                    width: content_area.width.saturating_sub(title_reserve),
                     height: 1,
                 };
-                self.render_info_line(buf, info_rect, info, bg, &theme, style.focused);
+                self.render_info_line(
+                    buf,
+                    info_rect,
+                    info,
+                    bg,
+                    &theme,
+                    style.focused,
+                    self.model_name_hovered,
+                );
+                self.model_name_rect = model_name_hit_rect(info_rect, info);
+
+                if let Some(title) = title_for_meta {
+                    let max_w = title_reserve.saturating_sub(2).max(1);
+                    let trunc = crate::render::line_utils::truncate_str(title, max_w as usize);
+                    buf.set_string(
+                        content_area.x,
+                        div_y,
+                        &trunc,
+                        Self::chrome_caption_style(bg, &theme, style.focused),
+                    );
+                }
             }
         }
 
         // Unfocused dimming: blend fg toward bg (bg already precomputed above).
         // Skip when the bg is overridden — the prompt is inline in another widget.
         if !style.focused && style.bg == PromptBg::Default {
-            // Dim only the content inside the box (skip all border chars).
+            // Dim content; when bordered, skip the left/right border columns.
+            let (dim_x, dim_w) = if style.show_borders {
+                (area.x + 1, area.width.saturating_sub(2))
+            } else {
+                (content_area.x, content_area.width)
+            };
+            let dim_y = if info_on_top {
+                // Dim typing rows only — keep model/mode meta readable.
+                text_area_rect.y
+            } else {
+                content_area.y + vpad_top
+            };
+            let dim_h = if info_on_top {
+                text_area_rect.height
+            } else {
+                content_area.height.saturating_sub(vpad_top + info_block)
+            };
             let dim_area = Rect {
-                x: area.x + 1,
-                y: content_area.y + vpad_top,
-                width: area.width.saturating_sub(2),
-                height: content_area.height.saturating_sub(vpad_top + info_block),
+                x: dim_x,
+                y: dim_y,
+                width: dim_w,
+                height: dim_h,
             };
             crate::render::color::blend_area(buf, dim_area, Some((bg, 0.66)), None);
         }
@@ -3396,6 +3529,7 @@ impl PromptWidget {
         bg: ratatui::style::Color,
         theme: &Theme,
         focused: bool,
+        model_hovered: bool,
     ) {
         if area.height == 0 {
             return;
@@ -3408,7 +3542,16 @@ impl PromptWidget {
         let sep_opacity = if focused { 1.0 } else { 0.6 };
         let flag_opacity = if focused { 0.75 } else { 0.5 };
 
-        let model_style = Self::chrome_caption_style(bg, theme, focused);
+        let model_style = if model_hovered {
+            let fg = crate::render::color::blend_color(bg, theme.text_secondary, 0.95)
+                .unwrap_or(theme.text_secondary);
+            Style::default()
+                .fg(fg)
+                .bg(bg)
+                .add_modifier(Modifier::UNDERLINED)
+        } else {
+            Self::chrome_caption_style(bg, theme, focused)
+        };
         let sep_fg = if focused {
             theme.gray_dim
         } else {
@@ -3490,6 +3633,62 @@ impl PromptWidget {
             buf.set_line_safe(x, area.y, &line, text_w);
         }
     }
+}
+
+/// Screen rect of the model-name span inside a [`PromptWidget::render_info_line`]
+/// area. Matches that function's right-aligned layout so mouse hit-testing
+/// lands on the same cells that were painted.
+pub(crate) fn model_name_hit_rect(area: Rect, info: &PromptInfo<'_>) -> Option<Rect> {
+    use unicode_width::UnicodeWidthStr;
+    if area.height == 0 || area.width == 0 {
+        return None;
+    }
+    let model_w = info.model_name.width() as u16;
+    if model_w == 0 {
+        return None;
+    }
+    let pad = 1u16;
+    let warning_w = info
+        .usage_warning
+        .map(|w| (w.width() + " · ".width()) as u16)
+        .unwrap_or(0);
+    let flags_w: u16 = info
+        .flags
+        .iter()
+        .map(|f| (" · ".width() + f.text.width()) as u16)
+        .sum();
+    let left_w = pad + warning_w + model_w + flags_w + pad;
+    let right_w = if info.multiline {
+        ("multiline".width() + 1) as u16
+    } else {
+        0
+    };
+
+    let (line_x, visible_left) = if right_w > 0 {
+        let left_vis = left_w.min(area.width.saturating_sub(right_w.saturating_add(1)));
+        let total_w = left_vis.saturating_add(1).saturating_add(right_w);
+        let x = area.x + area.width.saturating_sub(total_w);
+        (x, left_vis)
+    } else {
+        let text_w = left_w.min(area.width);
+        let x = area.x + area.width.saturating_sub(text_w);
+        (x, text_w)
+    };
+
+    let model_offset = pad + warning_w;
+    if model_offset >= visible_left {
+        return None;
+    }
+    let visible_model = model_w.min(visible_left - model_offset);
+    if visible_model == 0 {
+        return None;
+    }
+    Some(Rect {
+        x: line_x + model_offset,
+        y: area.y,
+        width: visible_model,
+        height: 1,
+    })
 }
 
 impl Default for PromptWidget {

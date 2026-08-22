@@ -1142,7 +1142,10 @@ impl RenderBlock {
         match self {
             RenderBlock::Stub(b) => join_searchable([Some(b.text.clone())]),
             RenderBlock::UserPrompt(b) => join_searchable([Some(b.text.clone())]),
-            RenderBlock::AgentMessage(b) => join_searchable([Some(b.copy_text(false))]),
+            RenderBlock::AgentMessage(b) => join_searchable([
+                Some(b.copy_text(false)),
+                b.work_duration_label(),
+            ]),
             RenderBlock::Thinking(b) => join_searchable([Some(b.copy_text(false))]),
             RenderBlock::System(b) => join_searchable([Some(b.text.clone())]),
             RenderBlock::SessionEvent(b) => join_searchable([Some(b.event.message())]),

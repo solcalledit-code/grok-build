@@ -770,6 +770,30 @@ pub(crate) enum AgentDeferredSend {
     /// Ctrl+Enter — a mid-turn interjection.
     Interject,
 }
+/// One-per-park-episode marker slot. A re-park after new parent output
+/// (epoch bump) pushes a fresh marker; `Forgone` (an interjection continued
+/// the parked turn) is final.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ParkedMarkerSlot {
+    /// A compact `w:` marker block was pushed.
+    Rendered {
+        prompt_id: String,
+        /// Parent-output boundary at push time: chips/completions under the
+        /// marker don't bump it, so a matching epoch means same park episode.
+        agent_output_epoch: u64,
+    },
+    /// The marker was forgone: an interjection continued the parked turn.
+    Forgone(String),
+}
+impl ParkedMarkerSlot {
+    pub(crate) fn prompt_id(&self) -> &str {
+        match self {
+            ParkedMarkerSlot::Rendered { prompt_id, .. } | ParkedMarkerSlot::Forgone(prompt_id) => {
+                prompt_id
+            }
+        }
+    }
+}
 pub struct AgentView {
     pub session: AgentSession,
     pub(crate) session_binding_epoch: u32,
@@ -949,6 +973,8 @@ pub struct AgentView {
     pub cleared_workflow_runs: std::collections::HashSet<String>,
     pub show_workflows: bool,
     pub workflows_view: crate::views::workflows::WorkflowsViewState,
+    /// The consumed parked-wait marker slot for the current turn, if any.
+    pub(crate) parked_wait_marker_for: Option<ParkedMarkerSlot>,
     /// Live `stop`/`stop_failure` hook runs held for the turn's terminal
     /// marker (driver order: the hooks arrive before the `PromptResponse`
     /// that pushes it). Consumed or flushed by `push_turn_terminal_marker`;
@@ -2497,6 +2523,17 @@ pub(crate) mod test_fixtures {
                     agent.scrollback.get(*i).map(|e| &e.block),
                     Some(RenderBlock::SessionEvent(b))
                         if matches!(b.event, SessionEvent::TurnCompleted { .. })
+                )
+            })
+            .count()
+    }
+    pub fn count_parked(agent: &AgentView) -> usize {
+        use crate::scrollback::block::RenderBlock;
+        (0..agent.scrollback.len())
+            .filter(|i| {
+                matches!(
+                    agent.scrollback.get(*i).map(|e| &e.block),
+                    Some(RenderBlock::SessionEvent(b)) if b.parked
                 )
             })
             .count()

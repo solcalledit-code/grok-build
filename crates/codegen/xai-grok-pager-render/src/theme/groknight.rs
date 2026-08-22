@@ -99,6 +99,9 @@ impl Theme {
 
             accent_plan: rgb(255, 219, 141), // #FFDB8D — golden
 
+            // Pure purple (G=0), max channel matched to plan gold's 255.
+            accent_yolo: rgb(176, 0, 255), // #B000FF
+
             accent_verify: rgb(187, 154, 247), // #bb9af7 — violet
 
             accent_remember: Color::Rgb(139, 195, 74), // #8BC34A — Material Design light green

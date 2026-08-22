@@ -71,6 +71,7 @@ impl Theme {
             fuzzy_accent: Color::Cyan,
 
             accent_plan: Color::Yellow,
+            accent_yolo: Color::Magenta,
             accent_verify: Color::Magenta,
             accent_remember: Color::Green,
 
@@ -152,6 +153,7 @@ mod tests {
             ("warning", theme.warning),
             ("fuzzy_accent", theme.fuzzy_accent),
             ("accent_plan", theme.accent_plan),
+            ("accent_yolo", theme.accent_yolo),
             ("accent_verify", theme.accent_verify),
             ("accent_remember", theme.accent_remember),
             ("selection_border", theme.selection_border),

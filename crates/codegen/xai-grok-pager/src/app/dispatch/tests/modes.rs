@@ -2319,3 +2319,84 @@ fn set_plan_mode_idempotency_uses_pending_over_active() {
         "OFF transition must set optimistic pending to Some(false)"
     );
 }
+
+fn seed_grok_46(
+    app: &mut AppView,
+    effort: xai_grok_shell::sampling::types::ReasoningEffort,
+) -> acp::ModelId {
+    let id = acp::ModelId::new(std::sync::Arc::from("grok-4.6"));
+    let agent = app.agents.get_mut(&AgentId(0)).unwrap();
+    agent.session.models.available.insert(
+        id.clone(),
+        acp::ModelInfo::new(id.clone(), "Grok 4.6".to_string()).meta(
+            serde_json::json!({ "supportsReasoningEffort": true })
+                .as_object()
+                .cloned(),
+        ),
+    );
+    agent.session.models.set_current(id.clone(), Some(effort));
+    id
+}
+
+fn switch_model_effort<'a>(
+    effects: &'a [Effect],
+) -> Option<(&'a acp::ModelId, Option<xai_grok_shell::sampling::types::ReasoningEffort>)> {
+    effects.iter().find_map(|e| match e {
+        Effect::SwitchModel {
+            model_id, effort, ..
+        } => Some((model_id, *effort)),
+        _ => None,
+    })
+}
+
+/// Always-approve pins grok-4.6 to medium; leaving it restores xhigh.
+#[test]
+fn yolo_mode_pins_grok_46_medium_and_restores_xhigh() {
+    use xai_grok_shell::sampling::types::ReasoningEffort;
+    let mut app = test_app_with_agent();
+    let model_id = seed_grok_46(&mut app, ReasoningEffort::Xhigh);
+
+    let effects = dispatch(Action::SetYoloMode(true), &mut app);
+    let (switched, effort) = switch_model_effort(&effects).expect("YOLO ON must SwitchModel");
+    assert_eq!(switched, &model_id);
+    assert_eq!(effort, Some(ReasoningEffort::Medium));
+
+    app.agents
+        .get_mut(&AgentId(0))
+        .unwrap()
+        .session
+        .models
+        .set_current(model_id.clone(), Some(ReasoningEffort::Medium));
+
+    let effects = dispatch(Action::SetYoloMode(false), &mut app);
+    let (switched, effort) = switch_model_effort(&effects).expect("YOLO OFF must SwitchModel");
+    assert_eq!(switched, &model_id);
+    assert_eq!(effort, Some(ReasoningEffort::Xhigh));
+}
+
+/// Plan (and Normal) stay on grok-4.6 xhigh even when cycling from YOLO.
+#[test]
+fn cycle_mode_pins_xhigh_in_plan_and_medium_in_yolo() {
+    use xai_grok_shell::sampling::types::ReasoningEffort;
+    let mut app = test_app_with_agent();
+    app.auto_mode_gate = false;
+    let model_id = seed_grok_46(&mut app, ReasoningEffort::Low);
+
+    // Normal → Plan: xhigh
+    let effects = dispatch(Action::CycleMode, &mut app);
+    let (switched, effort) = switch_model_effort(&effects).expect("Plan must SwitchModel");
+    assert_eq!(switched, &model_id);
+    assert_eq!(effort, Some(ReasoningEffort::Xhigh));
+    app.agents
+        .get_mut(&AgentId(0))
+        .unwrap()
+        .session
+        .models
+        .set_current(model_id.clone(), Some(ReasoningEffort::Xhigh));
+
+    // Plan → Always-Approve (gate off): medium
+    let effects = dispatch(Action::CycleMode, &mut app);
+    let (switched, effort) = switch_model_effort(&effects).expect("YOLO must SwitchModel");
+    assert_eq!(switched, &model_id);
+    assert_eq!(effort, Some(ReasoningEffort::Medium));
+}

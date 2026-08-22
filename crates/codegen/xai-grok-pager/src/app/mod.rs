@@ -791,11 +791,6 @@ pub async fn run(
         args.permission_mode_flag.as_deref(),
         remote_permission_mode,
     );
-    let launch_auto = xai_grok_shell::util::config::effective_auto_for_launch(
-        args.yolo,
-        args.permission_mode_flag.as_deref(),
-        remote_permission_mode,
-    );
     let connect_flags = crate::acp::ConnectFlags {
         subagents: !args.no_subagents,
         experimental_memory: args.experimental_memory,
@@ -822,7 +817,8 @@ pub async fn run(
             &args.deny_rules,
         ),
         default_yolo_mode: launch_yolo.yolo,
-        default_auto_mode: launch_auto && !launch_yolo.yolo,
+        // Fork: Auto is not a visible mode; never seed sessions into it.
+        default_auto_mode: false,
     };
     let mut config_watcher = crate::appearance::ConfigWatcher::start().await?;
     let alt_screen_config_mode = config_watcher.current().alt_screen;
@@ -1171,17 +1167,161 @@ fn configure_windows_console() {
     unsafe {
         SetConsoleOutputCP(CP_UTF8);
         let handle = GetStdHandle(STD_ERROR_HANDLE);
-        if handle.is_null() || handle == -1_isize as *mut _ {
+        if !handle.is_null() && handle != -1_isize as *mut _ {
+            let mut mode: u32 = 0;
+            if GetConsoleMode(handle, &mut mode) != 0 {
+                let _ = SetConsoleMode(
+                    handle,
+                    mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
+                );
+            }
+        }
+    }
+    // Hide host scrollbar + clamp buffer (also re-run on every resize —
+    // embedders like MC-Agents MoveWindow the console after start, which
+    // otherwise reintroduces the far-right OS scrollbar strip).
+    maintain_windows_console_chrome();
+}
+
+/// Re-hide the OS console scrollbar and clamp the screen buffer to the
+/// visible window. Safe to call on every resize / embed reflow.
+#[cfg(windows)]
+pub(crate) fn maintain_windows_console_chrome() {
+    hide_host_terminal_scrollbar();
+    clamp_console_buffer_to_window();
+}
+
+#[cfg(windows)]
+fn clamp_console_buffer_to_window() {
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4u32;
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5u32;
+    #[repr(C)]
+    struct Coord {
+        x: i16,
+        y: i16,
+    }
+    #[repr(C)]
+    struct SmallRect {
+        left: i16,
+        top: i16,
+        right: i16,
+        bottom: i16,
+    }
+    #[repr(C)]
+    struct ConsoleScreenBufferInfo {
+        size: Coord,
+        cursor_position: Coord,
+        attributes: u16,
+        window: SmallRect,
+        maximum_window_size: Coord,
+    }
+    unsafe extern "system" {
+        fn GetStdHandle(nStdHandle: u32) -> *mut core::ffi::c_void;
+        fn GetConsoleScreenBufferInfo(
+            hConsoleOutput: *mut core::ffi::c_void,
+            lpConsoleScreenBufferInfo: *mut ConsoleScreenBufferInfo,
+        ) -> i32;
+        fn SetConsoleScreenBufferSize(
+            hConsoleOutput: *mut core::ffi::c_void,
+            dwSize: Coord,
+        ) -> i32;
+    }
+    unsafe {
+        // Clamp so conhost has no host-level scroll range (removes the OS
+        // scrollbar track even when ShowScrollBar is ignored).
+        for std_handle in [STD_ERROR_HANDLE, STD_OUTPUT_HANDLE] {
+            let h = GetStdHandle(std_handle);
+            if h.is_null() || h == -1_isize as *mut _ {
+                continue;
+            }
+            let mut info = ConsoleScreenBufferInfo {
+                size: Coord { x: 0, y: 0 },
+                cursor_position: Coord { x: 0, y: 0 },
+                attributes: 0,
+                window: SmallRect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                },
+                maximum_window_size: Coord { x: 0, y: 0 },
+            };
+            if GetConsoleScreenBufferInfo(h, &mut info) == 0 {
+                continue;
+            }
+            let win_cols = (info.window.right - info.window.left + 1).max(1);
+            let win_rows = (info.window.bottom - info.window.top + 1).max(1);
+            if info.size.x != win_cols || info.size.y != win_rows {
+                let _ = SetConsoleScreenBufferSize(
+                    h,
+                    Coord {
+                        x: win_cols,
+                        y: win_rows,
+                    },
+                );
+            }
+            break;
+        }
+    }
+}
+
+/// Hide the OS/terminal-emulator vertical scrollbar on the console window.
+///
+/// Best-effort: works for classic conhost (`cmd` / Windows Console Host).
+/// Windows Terminal draws its own chrome; that is controlled via the launch
+/// profile (`scrollbarState: hidden` in `launch-grok-grey.cmd`).
+#[cfg(windows)]
+fn hide_host_terminal_scrollbar() {
+    const SB_VERT: i32 = 1;
+    const SB_BOTH: i32 = 3;
+    const GWL_STYLE: i32 = -16;
+    const WS_VSCROLL: u32 = 0x0020_0000;
+    const WS_HSCROLL: u32 = 0x0010_0000;
+    unsafe extern "system" {
+        fn GetConsoleWindow() -> *mut core::ffi::c_void;
+        fn ShowScrollBar(hWnd: *mut core::ffi::c_void, wBar: i32, bShow: i32) -> i32;
+        fn GetWindowLongA(hWnd: *mut core::ffi::c_void, nIndex: i32) -> i32;
+        fn SetWindowLongA(hWnd: *mut core::ffi::c_void, nIndex: i32, dwNewLong: i32) -> i32;
+        fn SetWindowPos(
+            hWnd: *mut core::ffi::c_void,
+            hWndInsertAfter: *mut core::ffi::c_void,
+            X: i32,
+            Y: i32,
+            cx: i32,
+            cy: i32,
+            uFlags: u32,
+        ) -> i32;
+    }
+    const SWP_NOSIZE: u32 = 0x0001;
+    const SWP_NOMOVE: u32 = 0x0002;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_FRAMECHANGED: u32 = 0x0020;
+    unsafe {
+        let hwnd = GetConsoleWindow();
+        if hwnd.is_null() {
             return;
         }
-        let mut mode: u32 = 0;
-        if GetConsoleMode(handle, &mut mode) == 0 {
-            return;
+        // Hide vertical (and both, for stubborn hosts) — bShow = FALSE.
+        let _ = ShowScrollBar(hwnd, SB_VERT, 0);
+        let _ = ShowScrollBar(hwnd, SB_BOTH, 0);
+        // Also clear WS_VSCROLL/WS_HSCROLL so the client area reclaims the
+        // strip (ShowScrollBar alone often leaves a blank gutter after embed
+        // resize from MC-Agents / other hosts).
+        let style = GetWindowLongA(hwnd, GWL_STYLE) as u32;
+        let cleared = style & !(WS_VSCROLL | WS_HSCROLL);
+        if cleared != style {
+            let _ = SetWindowLongA(hwnd, GWL_STYLE, cleared as i32);
+            let _ = SetWindowPos(
+                hwnd,
+                core::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+            );
+            let _ = ShowScrollBar(hwnd, SB_BOTH, 0);
         }
-        let _ = SetConsoleMode(
-            handle,
-            mode | ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING,
-        );
     }
 }
 /// Native drag-to-select on legacy conhost windows (classic `powershell.exe` /
@@ -1403,6 +1543,9 @@ fn init_terminal(
                 execute!(stderr, EnterAlternateScreen)
             })?;
         }
+        // Re-hide after alt-screen switch (conhost can re-show the OS bar).
+        #[cfg(windows)]
+        maintain_windows_console_chrome();
         #[cfg(windows)]
         if want_minimal {
             win_native_selection::enable_native_selection();

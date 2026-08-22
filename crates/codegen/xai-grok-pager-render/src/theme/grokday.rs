@@ -87,6 +87,9 @@ impl Theme {
 
             accent_plan: rgb(168, 120, 10), // #A8780A — deep golden
 
+            // Pure purple (G=0), max channel matched to plan gold's 168 (readable on light bg).
+            accent_yolo: rgb(120, 0, 168), // #7800A8
+
             accent_verify: rgb(120, 80, 160), // deep violet (readable on light bg)
 
             accent_remember: rgb(76, 175, 80), // #4CAF50 — Material Design green (readable on light bg)

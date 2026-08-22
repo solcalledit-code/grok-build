@@ -116,8 +116,8 @@ async fn queued_message_renders_once_not_twice() {
             )
         });
     assert!(
-        !harness.contains_text("Worked for"),
-        "a park writes no marker\nscreen:\n{}",
+        !harness.contains_text("w:"),
+        "held queued rows must suppress the park marker\nscreen:\n{}",
         harness.screen_contents()
     );
     assert_eq!(

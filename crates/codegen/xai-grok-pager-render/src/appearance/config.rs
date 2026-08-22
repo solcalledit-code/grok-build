@@ -224,19 +224,23 @@ impl LayoutConfig {
         if compact { 0 } else { self.outer_vpad }
     }
 
-    /// Effective left horizontal padding (MIN_HPAD in compact mode).
+    /// Effective left horizontal padding (clamped to `MIN_HPAD` in compact
+    /// mode, unless the configured value is already edge-hugging `0`).
     pub fn eff_hpad_left(&self, compact: bool) -> u16 {
         if compact {
-            Self::MIN_HPAD
+            // `min` keeps deliberate zero padding (edge-hug) while still
+            // collapsing larger paddings down to the compact minimum.
+            self.outer_hpad_left.min(Self::MIN_HPAD)
         } else {
             self.outer_hpad_left
         }
     }
 
-    /// Effective right horizontal padding (MIN_HPAD in compact mode).
+    /// Effective right horizontal padding (clamped to `MIN_HPAD` in compact
+    /// mode, unless the configured value is already edge-hugging `0`).
     pub fn eff_hpad_right(&self, compact: bool) -> u16 {
         if compact {
-            Self::MIN_HPAD
+            self.outer_hpad_right.min(Self::MIN_HPAD)
         } else {
             self.outer_hpad_right
         }

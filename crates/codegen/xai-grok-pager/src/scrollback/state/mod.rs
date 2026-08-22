@@ -840,11 +840,32 @@ impl ScrollbackState {
             return false;
         }
         block.stop_hooks.push((event_name, hook_entries));
+        // Hook summary needs a visible row — re-surface an inline (zero-height)
+        // marker that had its duration painted on the agent message.
+        block.inline = false;
         if !entry.display_mode_pinned {
             entry.display_mode = DisplayMode::Collapsed;
         }
         entry.invalidate_cache();
         self.mark_structurally_dirty(id);
+        true
+    }
+
+    /// Attach a compact turn footer (`w:Xs` or `complete`) to a tail agent
+    /// message so it paints under the timestamp on the message's last line.
+    /// Returns `true` when attached (caller keeps a zero-height inline
+    /// SessionEvent marker).
+    pub fn attach_work_footer_to_tail_agent(&mut self, label: String) -> bool {
+        let Some(entry) = self.last_mut() else {
+            return false;
+        };
+        let RenderBlock::AgentMessage(ref mut msg) = entry.block else {
+            return false;
+        };
+        msg.set_work_footer(label);
+        entry.invalidate_cache();
+        // Searchable text may pick up the footer label via the block.
+        self.bump_content_generation();
         true
     }
 
@@ -888,6 +909,9 @@ impl ScrollbackState {
         b.event = event.clone();
         b.parked = false;
         b.stop_hooks = stop_hooks.to_vec();
+        // Parked markers are always visible rows; folding never makes them
+        // inline (the park boundary itself is the transcript cue).
+        b.inline = false;
         // A hook-carrying marker rests Collapsed (the right-justified summary)
         // on every sibling path — fresh pushes via `default_display_mode` and
         // `attach_stop_hooks_to_marker` — so the fold matches.

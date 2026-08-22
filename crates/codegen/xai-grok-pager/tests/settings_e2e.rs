@@ -4026,8 +4026,8 @@ fn expanded_description_wraps_to_modal_width() {
         "wrapped description must include the 'Default uses' phrase"
     );
     assert!(
-        rendered.contains("Always") && rendered.contains("automatically"),
-        "wrapped description must include the 'Always approve grants all \
+        rendered.contains("YOLO") && rendered.contains("automatically"),
+        "wrapped description must include the 'YOLO grants all \
          permissions automatically' phrase, got:\n{rendered}"
     );
 }

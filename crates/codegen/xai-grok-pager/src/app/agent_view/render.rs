@@ -6,6 +6,7 @@ use super::{
     record_dot_pulse, render_dropdown_chrome, supports_osc22,
 };
 use crate::actions::{ActionId, ActionRegistry};
+use crate::appearance::LayoutConfig;
 use crate::key;
 use crate::render::SafeBuf;
 use crate::render::line_utils::truncate_line;
@@ -31,6 +32,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::Widget;
 use std::collections::HashSet;
 use std::time::Instant;
+use unicode_width::UnicodeWidthStr;
 /// AppView-owned per-frame inputs to [`AgentView::draw`] — state the agent
 /// view cannot see itself (the voice pipeline and app-level Esc ownership).
 /// Grouped (mirroring `WelcomeRenderParams`) so the next app-level render
@@ -183,7 +185,7 @@ impl AgentView {
                             };
                             hints.push(HintItem::new(key!('f', CONTROL), label));
                         }
-                        hints.push(HintItem::new(key!('o', CONTROL), "always-approve"));
+                        hints.push(HintItem::new(key!('o', CONTROL), "YOLO"));
                         hints.push(HintItem::new(key!('c', CONTROL), "cancel"));
                         hints
                     }
@@ -771,6 +773,45 @@ impl AgentView {
                 let _ = std::io::Write::write_all(stderr, esc.as_bytes());
             });
         }
+        // Edge-hugging chrome-free layout: no outer padding, no right block
+        // pad. Zero those on the *scrollback* appearance (not only a local
+        // LayoutConfig) so the renderer does not reserve a permanent far-right
+        // blank strip. Host *terminal* scrollbar/padding stays hidden via the
+        // launch profile (`scrollbarState: hidden`, `padding: 0`) +
+        // `configure_windows_console` — that is NOT the in-app TUI scrollbar.
+        //
+        // In-app scrollbar stays enabled with gap 0/0: AgentViewLayout overlays
+        // the track on the last content column (no gutter carve-out) and
+        // render_scrollbar no-ops when content fits the viewport.
+        let edge_layout = LayoutConfig {
+            outer_vpad: 0,
+            outer_hpad_left: 0,
+            outer_hpad_right: 0,
+            block_pad_left: 1,
+            block_pad_right: 0,
+        };
+        {
+            let app = self.scrollback.appearance();
+            let cur = app.scrollback.layout;
+            let sb = app.scrollback.scrollbar;
+            let needs = cur.outer_vpad != edge_layout.outer_vpad
+                || cur.outer_hpad_left != edge_layout.outer_hpad_left
+                || cur.outer_hpad_right != edge_layout.outer_hpad_right
+                || cur.block_pad_left != edge_layout.block_pad_left
+                || cur.block_pad_right != edge_layout.block_pad_right
+                || !sb.enabled
+                || sb.gap_left != 0
+                || sb.gap_right != 0;
+            if needs {
+                let mut appearance = app.clone();
+                appearance.scrollback.layout = edge_layout;
+                // Overlay mode: full-width content + TUI track on last column.
+                appearance.scrollback.scrollbar.enabled = true;
+                appearance.scrollback.scrollbar.gap_left = 0;
+                appearance.scrollback.scrollbar.gap_right = 0;
+                self.scrollback.set_appearance(appearance);
+            }
+        }
         let appearance = self.scrollback.appearance().clone();
         let layout_cfg = &appearance.scrollback.layout;
         let scrollbar_cfg = &appearance.scrollback.scrollbar;
@@ -790,13 +831,16 @@ impl AgentView {
         } else {
             self.active_pane == AgentPane::Prompt && !overlay_focused
         };
+        // Borderless prompt: no outline, model/mode on a meta row above the
+        // typing line so the caret sits as low as possible.
         let prompt_style = PromptStyle {
             focused: prompt_focused,
             show_prefix: appearance.prompt.show_prefix,
-            vpad_top: 1,
+            vpad_top: 0,
             compact: appearance.prompt.compact,
             chrome: true,
             chrome_pad_left: layout_cfg.block_pad_left,
+            // Match edge-hug: no empty column past the prompt text.
             chrome_pad_right: layout_cfg.block_pad_right,
             bg_override: None,
             accent_color_override: if let Some(c) = self.prompt_input_mode.accent_color(&theme) {
@@ -846,12 +890,46 @@ impl AgentView {
                 None
             },
             show_accent_line: false,
-            show_borders: true,
+            show_borders: false,
+            // Manual `/rename` title: left side of the borderless meta row
+            // (was right-aligned on the top border when the box had chrome).
             title: self.display_name.clone(),
             image_preview: true,
         };
         let compact = appearance.prompt.compact;
         let inner_width = AgentViewLayout::inner_width(area, layout_cfg, compact);
+        // Prompt-side two-line context stack (used on top, /total on bottom).
+        // Reserves columns on the far right so the typing window is shortened.
+        let ctx_used = self.context_state.as_ref().map(|c| c.used);
+        let model_window = self.session.models.get_context_window();
+        let ctx_total = self
+            .context_state
+            .as_ref()
+            .and_then(|c| (c.total > 0).then_some(c.total))
+            .or(model_window);
+        let context_stack = crate::views::context_bar::context_stack_lines(
+            ctx_used,
+            ctx_total,
+            &theme,
+            self.chat_kind,
+        );
+        let context_reserve = context_stack
+            .as_ref()
+            .map(|(u, t, _)| crate::views::context_bar::context_stack_reserve_width(u, t))
+            .unwrap_or(0);
+        // Keep enough room for a usable prompt after carving out the stack.
+        let prompt_width_for_layout = if context_reserve > 0 && inner_width > context_reserve + 24 {
+            inner_width - context_reserve
+        } else {
+            // Too narrow — drop the stack so the typing box stays usable.
+            inner_width
+        };
+        let show_context_stack = context_stack.is_some() && prompt_width_for_layout < inner_width;
+        let context_reserve = if show_context_stack {
+            context_reserve
+        } else {
+            0
+        };
         let banner_height = if banner_height > 0 {
             if let Some(tip_text) = tip {
                 if self.session_banner_active {
@@ -871,11 +949,11 @@ impl AgentView {
         let max_prompt_height = area.height / 2;
         let base_prompt_height = if !prompt_focused && appearance.prompt.collapse_unfocused {
             self.prompt
-                .desired_height(inner_width, &prompt_style, true, max_prompt_height)
+                .desired_height(prompt_width_for_layout, &prompt_style, true, max_prompt_height)
                 .min(prompt_style.vpad_top + 1 + prompt_style.info_block(true))
         } else {
             self.prompt
-                .desired_height(inner_width, &prompt_style, true, max_prompt_height)
+                .desired_height(prompt_width_for_layout, &prompt_style, true, max_prompt_height)
         };
         let overlay_content_w = inner_width.saturating_sub(QUESTION_VIEW_HPAD) as usize;
         let permission_view_h = if let Some(perm) = self.permission_queue.front() {
@@ -1132,6 +1210,10 @@ impl AgentView {
             area.width,
             self.scrollback.turn_count(),
         );
+        // Hide top status bar (branch/cwd/context) and bottom shortcuts bar
+        // so transcript + prompt sit flush with the terminal edges.
+        let status_bar_height = 0u16;
+        let shortcuts_height = 0u16;
         let mut layout = AgentViewLayout::compute(
             area,
             layout_cfg,
@@ -1150,9 +1232,16 @@ impl AgentView {
             0,
             prompt_gap,
             voice_recording_height,
-            1,
+            shortcuts_height,
+            status_bar_height,
             compact,
         );
+        // Shorten the typing window; stack lives in the freed columns on the right.
+        let mut context_stack_drawn = false;
+        if show_context_stack && context_reserve > 0 && layout.prompt.width > context_reserve + 24 {
+            layout.prompt.width = layout.prompt.width.saturating_sub(context_reserve);
+            context_stack_drawn = true;
+        }
         let search_active =
             self.scrollback_search.is_some() && self.active_pane == AgentPane::Scrollback;
         let search_reserved_rows =
@@ -1226,7 +1315,8 @@ impl AgentView {
                         0,
                         prompt_gap,
                         voice_recording_height,
-                        1,
+                        shortcuts_height,
+                        status_bar_height,
                         compact,
                     );
                     if search_reserved_rows > 0 {
@@ -1248,249 +1338,268 @@ impl AgentView {
             self.timeline_hover_preview = None;
         }
         agent::fill_background(buf, area, layout_cfg, compact, &theme);
-        use crate::views::agent_status::AgentStatusBar;
-        use crate::views::context_bar;
-        let mut status = AgentStatusBar::new(&theme);
-        if let Some(url) = self.highlighted_link_url() {
-            let max_len = layout.status_bar.width.saturating_sub(20) as usize;
-            let display = if url.len() > max_len {
-                let truncated: String = url.chars().take(max_len.saturating_sub(1)).collect();
-                format!("{truncated}\u{2026}")
-            } else {
-                url.to_string()
-            };
-            let link_style = Style::default().fg(theme.link_fg).bg(theme.bg_base);
-            status.push("link_url", Line::from(Span::styled(display, link_style)));
-        }
-        let running_count = self.tasks.running_count(
-            &self.session.bg_tasks,
-            &self.subagent_sessions,
-            &self.session.scheduled_tasks,
-            &self.workflow_runs,
-        );
-        if running_count > 0 {
-            let spinner_frames = crate::glyphs::dot_spinner_frames();
-            let frame_idx = (self.tasks.tick_count() / 4) as usize % spinner_frames.len();
-            let frame = spinner_frames[frame_idx];
-            let indicator = format!("{frame} {running_count}");
-            let mut indicator_style = Style::default().fg(theme.accent_running).bg(theme.bg_base);
-            if self.hit_bg_status.hovered {
-                indicator_style = indicator_style.add_modifier(ratatui::style::Modifier::BOLD);
-            }
-            status.push(
-                "bg_tasks",
-                Line::from(Span::styled(indicator, indicator_style)),
-            );
-        }
-        if self.should_show_plan_chip(&appearance) {
-            let mut plan_style = Style::default().fg(theme.accent_plan).bg(theme.bg_base);
-            if self.hit_plan_button.hovered {
-                plan_style = plan_style.add_modifier(ratatui::style::Modifier::BOLD);
-            }
-            status.push("plan", Line::from(Span::styled("plan", plan_style)));
-        }
-        if let Some(ref goal) = self.goal_state {
-            let tick = self.tasks.tick_count() as usize;
-            let active_subagent_tokens: u64 = self
-                .subagent_sessions
-                .values()
-                .filter(|s| !s.finished && s.workflow_run_id.is_none())
-                .filter_map(|s| s.tokens_used)
-                .sum();
-            status.push(
-                "goal",
-                crate::views::agent_status::goal_status_line(
-                    goal,
-                    &theme,
-                    self.hit_goal_status.hovered,
-                    tick,
-                    self.context_state.as_ref().map(|c| c.used),
-                    active_subagent_tokens,
-                ),
-            );
-        }
-        if let Some(mcp_line) = self.mcp_init_progress.as_ref().and_then(|p| {
-            crate::views::agent_status::mcp_status_line(p, self.scrollback.animation_tick(), &theme)
-        }) {
-            status.push("mcp", mcp_line);
-        }
-        let ctx_used = self.context_state.as_ref().map(|c| c.used);
-        let model_window = self.session.models.get_context_window();
-        let ctx_total = self
-            .context_state
-            .as_ref()
-            .and_then(|c| (c.total > 0).then_some(c.total))
-            .or(model_window);
-        if let Some(ctx_line) = context_bar::context_bar_line_for_session(
-            ctx_used,
-            ctx_total,
-            self.hit_context.hovered,
-            &theme,
-            self.chat_kind,
-        ) {
-            status.push("context", ctx_line);
-        }
-        let running = self.session.current_prompt_id.as_deref();
-        let queue_len = self.session.queue_len()
-            + self
-                .shared_queue
-                .iter()
-                .filter(|e| Some(e.id.as_str()) != running)
-                .count();
-        if queue_len > 0 {
-            use ratatui::style::Modifier;
-            let mut queue_style = ratatui::style::Style::default()
-                .fg(theme.accent_user)
-                .bg(theme.bg_base);
-            if self.hit_queue_badge.hovered {
-                queue_style = queue_style.add_modifier(Modifier::BOLD);
-            }
-            status.push(
-                "queue",
-                Line::from(Span::styled(format!("+{queue_len}"), queue_style)),
-            );
-        }
-        let counts = self.todo.counts();
-        if let Some(badge_spans) = agent::render_todo_badge_spans(
-            &counts,
-            self.hit_badge.hovered,
-            self.todo.badge_flash_active(),
-            appearance.todo.badge_format,
-            &theme,
-        ) {
-            status.push("badge", Line::from(badge_spans));
-        }
-        let areas = status.render(buf, layout.status_bar);
-        self.hit_bg_status.rect = areas.get("bg_tasks").copied();
-        self.hit_goal_status.rect = areas.get("goal").copied();
-        self.hit_context.rect = areas.get("context").copied();
-        self.hit_credits.rect = areas.get("credits").copied();
-        self.hit_plan_button.rect = areas.get("plan").copied();
-        self.hit_queue_badge.rect = areas.get("queue").copied();
-        self.hit_badge.rect = areas.get("badge").copied();
-        let home = std::env::var("HOME").ok();
-        let display = self.session.cwd.display().to_string();
-        let short = match &home {
-            Some(h) if display.starts_with(h.as_str()) => {
-                format!("~{}", &display[h.len()..])
-            }
-            _ => display,
-        };
-        let cwd_style = Style::default().fg(theme.gray_dim).bg(theme.bg_base);
-        use unicode_width::UnicodeWidthStr;
-        let mut parts: Vec<Span> = Vec::new();
-        let mut path_offset: u16 = 0;
-        let lazy_git = crate::git_info::cwd_git_info_lazy(&self.session.cwd);
-        let branch = self
-            .current_branch
-            .clone()
-            .or_else(|| lazy_git.as_ref().and_then(|i| i.branch.clone()));
-        let git_text = branch.map(|b| {
-            let icon = crate::git_info::branch_icon();
-            if b.is_empty() {
-                format!("{icon} detached")
-            } else {
-                format!("{icon} {b}")
-            }
-        });
-        if let Some(git_text) = git_text {
-            let git_style = Style::default()
-                .fg(theme.text_primary)
-                .bg(theme.bg_base)
-                .add_modifier(ratatui::style::Modifier::DIM);
-            path_offset += git_text.width() as u16;
-            parts.push(Span::styled(git_text, git_style));
-            path_offset += 1;
-            parts.push(Span::styled(" ", Style::default().bg(theme.bg_base)));
-        }
-        let show_worktree_label = self.is_worktree
-            || self.session.is_worktree
-            || lazy_git.as_ref().is_some_and(|i| i.is_worktree);
-        if show_worktree_label {
-            let label_style = Style::default().fg(theme.accent_user).bg(theme.bg_base);
-            path_offset += "worktree ".width() as u16;
-            parts.push(Span::styled("worktree ", label_style));
-        }
-        if let Some(profile) = xai_grok_sandbox::profile_name() {
-            let sandbox_text = format!("sandbox:{profile} ");
-            let sandbox_style = Style::default().fg(theme.warning).bg(theme.bg_base);
-            path_offset += sandbox_text.width() as u16;
-            parts.push(Span::styled(sandbox_text, sandbox_style));
-        }
-        let path_width = short.width() as u16;
-        let path_style = if self.hit_cwd.hovered {
-            Style::default().fg(theme.text_primary).bg(theme.bg_base)
-        } else {
-            cwd_style
-        };
-        parts.push(Span::styled(short, path_style));
-        let main_repo_display = self
-            .main_repo
-            .clone()
-            .or_else(|| lazy_git.as_ref().and_then(|i| i.main_repo.clone()));
-        if let Some(main_repo) = main_repo_display {
-            parts.push(Span::styled(
-                format!(" (worktree of {main_repo})"),
-                cwd_style,
-            ));
-        }
-        let cwd_line = Line::from(parts);
-        let max_cwd_width = areas
-            .values()
-            .map(|r| r.x)
-            .min()
-            .map(|min_x| min_x.saturating_sub(layout.status_bar.x).saturating_sub(1))
-            .unwrap_or(layout.status_bar.width);
-        let upgrade_cta =
-            crate::views::announcements::promo_cta(banner_announcements, hidden_announcement_ids);
-        let upgrade_reserve = upgrade_cta.map_or(0u16, |(_, label, _)| {
-            1 + crate::views::announcements::upgrade_cta_reserve(label, None)
-        });
-        let cwd_line = truncate_line(
-            cwd_line,
-            max_cwd_width.saturating_sub(upgrade_reserve) as usize,
-        );
-        let cwd_width = cwd_line.width() as u16;
-        buf.set_line_safe(
-            layout.status_bar.x,
-            layout.status_bar.y,
-            &cwd_line,
-            cwd_width,
-        );
-        let path_x = layout.status_bar.x + path_offset;
-        let visible_path_width = path_width.min(cwd_width.saturating_sub(path_offset));
-        self.hit_cwd.rect = (visible_path_width > 0).then_some(Rect {
-            x: path_x,
-            y: layout.status_bar.y,
-            width: visible_path_width,
-            height: 1,
-        });
-        let mut upgrade_cta_rect = None;
-        if let Some((_owner, label, _url)) = upgrade_cta {
-            let avail = max_cwd_width.saturating_sub(cwd_width);
-            if avail > 1 {
-                let cta_x = layout.status_bar.x + cwd_width;
-                buf.set_span(
-                    cta_x,
-                    layout.status_bar.y,
-                    &Span::styled(" ", Style::default().bg(theme.bg_base)),
-                    1,
-                );
-                upgrade_cta_rect = crate::views::announcements::render_cta_button(
-                    buf,
-                    &theme,
-                    cta_x + 1,
-                    layout.status_bar.y,
-                    avail - 1,
-                    label,
-                    None,
-                    self.hit_upgrade_cta.hovered,
-                );
-            }
-        }
         let dropdown_open = self.prompt.any_dropdown_open();
-        self.hit_upgrade_cta
-            .set_unless_dropdown(upgrade_cta_rect, dropdown_open);
+        if layout.status_bar.height > 0 {
+            use crate::views::agent_status::AgentStatusBar;
+            use crate::views::context_bar;
+            let mut status = AgentStatusBar::new(&theme);
+            if let Some(url) = self.highlighted_link_url() {
+                let max_len = layout.status_bar.width.saturating_sub(20) as usize;
+                let display = if url.len() > max_len {
+                    let truncated: String = url.chars().take(max_len.saturating_sub(1)).collect();
+                    format!("{truncated}\u{2026}")
+                } else {
+                    url.to_string()
+                };
+                let link_style = Style::default().fg(theme.link_fg).bg(theme.bg_base);
+                status.push("link_url", Line::from(Span::styled(display, link_style)));
+            }
+            let running_count = self.tasks.running_count(
+                &self.session.bg_tasks,
+                &self.subagent_sessions,
+                &self.session.scheduled_tasks,
+                &self.workflow_runs,
+            );
+            if running_count > 0 {
+                let spinner_frames = crate::glyphs::dot_spinner_frames();
+                let frame_idx = (self.tasks.tick_count() / 4) as usize % spinner_frames.len();
+                let frame = spinner_frames[frame_idx];
+                let indicator = format!("{frame} {running_count}");
+                let mut indicator_style =
+                    Style::default().fg(theme.accent_running).bg(theme.bg_base);
+                if self.hit_bg_status.hovered {
+                    indicator_style = indicator_style.add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                status.push(
+                    "bg_tasks",
+                    Line::from(Span::styled(indicator, indicator_style)),
+                );
+            }
+            if self.should_show_plan_chip(&appearance) {
+                let mut plan_style = Style::default().fg(theme.accent_plan).bg(theme.bg_base);
+                if self.hit_plan_button.hovered {
+                    plan_style = plan_style.add_modifier(ratatui::style::Modifier::BOLD);
+                }
+                status.push("plan", Line::from(Span::styled("plan", plan_style)));
+            }
+            if let Some(ref goal) = self.goal_state {
+                let tick = self.tasks.tick_count() as usize;
+                let active_subagent_tokens: u64 = self
+                    .subagent_sessions
+                    .values()
+                    .filter(|s| !s.finished && s.workflow_run_id.is_none())
+                    .filter_map(|s| s.tokens_used)
+                    .sum();
+                status.push(
+                    "goal",
+                    crate::views::agent_status::goal_status_line(
+                        goal,
+                        &theme,
+                        self.hit_goal_status.hovered,
+                        tick,
+                        self.context_state.as_ref().map(|c| c.used),
+                        active_subagent_tokens,
+                    ),
+                );
+            }
+            if let Some(mcp_line) = self.mcp_init_progress.as_ref().and_then(|p| {
+                crate::views::agent_status::mcp_status_line(
+                    p,
+                    self.scrollback.animation_tick(),
+                    &theme,
+                )
+            }) {
+                status.push("mcp", mcp_line);
+            }
+            let ctx_used = self.context_state.as_ref().map(|c| c.used);
+            let model_window = self.session.models.get_context_window();
+            let ctx_total = self
+                .context_state
+                .as_ref()
+                .and_then(|c| (c.total > 0).then_some(c.total))
+                .or(model_window);
+            if let Some(ctx_line) = context_bar::context_bar_line_for_session(
+                ctx_used,
+                ctx_total,
+                self.hit_context.hovered,
+                &theme,
+                self.chat_kind,
+            ) {
+                status.push("context", ctx_line);
+            }
+            let running = self.session.current_prompt_id.as_deref();
+            let queue_len = self.session.queue_len()
+                + self
+                    .shared_queue
+                    .iter()
+                    .filter(|e| Some(e.id.as_str()) != running)
+                    .count();
+            if queue_len > 0 {
+                use ratatui::style::Modifier;
+                let mut queue_style = ratatui::style::Style::default()
+                    .fg(theme.accent_user)
+                    .bg(theme.bg_base);
+                if self.hit_queue_badge.hovered {
+                    queue_style = queue_style.add_modifier(Modifier::BOLD);
+                }
+                status.push(
+                    "queue",
+                    Line::from(Span::styled(format!("+{queue_len}"), queue_style)),
+                );
+            }
+            let counts = self.todo.counts();
+            if let Some(badge_spans) = agent::render_todo_badge_spans(
+                &counts,
+                self.hit_badge.hovered,
+                self.todo.badge_flash_active(),
+                appearance.todo.badge_format,
+                &theme,
+            ) {
+                status.push("badge", Line::from(badge_spans));
+            }
+            let areas = status.render(buf, layout.status_bar);
+            self.hit_bg_status.rect = areas.get("bg_tasks").copied();
+            self.hit_goal_status.rect = areas.get("goal").copied();
+            self.hit_context.rect = areas.get("context").copied();
+            self.hit_credits.rect = areas.get("credits").copied();
+            self.hit_plan_button.rect = areas.get("plan").copied();
+            self.hit_queue_badge.rect = areas.get("queue").copied();
+            self.hit_badge.rect = areas.get("badge").copied();
+            let home = std::env::var("HOME").ok();
+            let display = self.session.cwd.display().to_string();
+            let short = match &home {
+                Some(h) if display.starts_with(h.as_str()) => {
+                    format!("~{}", &display[h.len()..])
+                }
+                _ => display,
+            };
+            let cwd_style = Style::default().fg(theme.gray_dim).bg(theme.bg_base);
+            let mut parts: Vec<Span> = Vec::new();
+            let mut path_offset: u16 = 0;
+            let lazy_git = crate::git_info::cwd_git_info_lazy(&self.session.cwd);
+            let branch = self
+                .current_branch
+                .clone()
+                .or_else(|| lazy_git.as_ref().and_then(|i| i.branch.clone()));
+            let git_text = branch.map(|b| {
+                let icon = crate::git_info::branch_icon();
+                if b.is_empty() {
+                    format!("{icon} detached")
+                } else {
+                    format!("{icon} {b}")
+                }
+            });
+            if let Some(git_text) = git_text {
+                let git_style = Style::default()
+                    .fg(theme.text_primary)
+                    .bg(theme.bg_base)
+                    .add_modifier(ratatui::style::Modifier::DIM);
+                path_offset += git_text.width() as u16;
+                parts.push(Span::styled(git_text, git_style));
+                path_offset += 1;
+                parts.push(Span::styled(" ", Style::default().bg(theme.bg_base)));
+            }
+            let show_worktree_label = self.is_worktree
+                || self.session.is_worktree
+                || lazy_git.as_ref().is_some_and(|i| i.is_worktree);
+            if show_worktree_label {
+                let label_style = Style::default().fg(theme.accent_user).bg(theme.bg_base);
+                path_offset += "worktree ".width() as u16;
+                parts.push(Span::styled("worktree ", label_style));
+            }
+            if let Some(profile) = xai_grok_sandbox::profile_name() {
+                let sandbox_text = format!("sandbox:{profile} ");
+                let sandbox_style = Style::default().fg(theme.warning).bg(theme.bg_base);
+                path_offset += sandbox_text.width() as u16;
+                parts.push(Span::styled(sandbox_text, sandbox_style));
+            }
+            let path_width = short.width() as u16;
+            let path_style = if self.hit_cwd.hovered {
+                Style::default().fg(theme.text_primary).bg(theme.bg_base)
+            } else {
+                cwd_style
+            };
+            parts.push(Span::styled(short, path_style));
+            let main_repo_display = self
+                .main_repo
+                .clone()
+                .or_else(|| lazy_git.as_ref().and_then(|i| i.main_repo.clone()));
+            if let Some(main_repo) = main_repo_display {
+                parts.push(Span::styled(
+                    format!(" (worktree of {main_repo})"),
+                    cwd_style,
+                ));
+            }
+            let cwd_line = Line::from(parts);
+            let max_cwd_width = areas
+                .values()
+                .map(|r| r.x)
+                .min()
+                .map(|min_x| min_x.saturating_sub(layout.status_bar.x).saturating_sub(1))
+                .unwrap_or(layout.status_bar.width);
+            let upgrade_cta = crate::views::announcements::promo_cta(
+                banner_announcements,
+                hidden_announcement_ids,
+            );
+            let upgrade_reserve = upgrade_cta.map_or(0u16, |(_, label, _)| {
+                1 + crate::views::announcements::upgrade_cta_reserve(label, None)
+            });
+            let cwd_line = truncate_line(
+                cwd_line,
+                max_cwd_width.saturating_sub(upgrade_reserve) as usize,
+            );
+            let cwd_width = cwd_line.width() as u16;
+            buf.set_line_safe(
+                layout.status_bar.x,
+                layout.status_bar.y,
+                &cwd_line,
+                cwd_width,
+            );
+            let path_x = layout.status_bar.x + path_offset;
+            let visible_path_width = path_width.min(cwd_width.saturating_sub(path_offset));
+            self.hit_cwd.rect = (visible_path_width > 0).then_some(Rect {
+                x: path_x,
+                y: layout.status_bar.y,
+                width: visible_path_width,
+                height: 1,
+            });
+            let mut upgrade_cta_rect = None;
+            if let Some((_owner, label, _url)) = upgrade_cta {
+                let avail = max_cwd_width.saturating_sub(cwd_width);
+                if avail > 1 {
+                    let cta_x = layout.status_bar.x + cwd_width;
+                    buf.set_span(
+                        cta_x,
+                        layout.status_bar.y,
+                        &Span::styled(" ", Style::default().bg(theme.bg_base)),
+                        1,
+                    );
+                    upgrade_cta_rect = crate::views::announcements::render_cta_button(
+                        buf,
+                        &theme,
+                        cta_x + 1,
+                        layout.status_bar.y,
+                        avail - 1,
+                        label,
+                        None,
+                        self.hit_upgrade_cta.hovered,
+                    );
+                }
+            }
+            self.hit_upgrade_cta
+                .set_unless_dropdown(upgrade_cta_rect, dropdown_open);
+        } else {
+            // Status bar hidden: clear hit targets so stale rects cannot steal clicks.
+            self.hit_bg_status.rect = None;
+            self.hit_goal_status.rect = None;
+            self.hit_context.rect = None;
+            self.hit_credits.rect = None;
+            self.hit_plan_button.rect = None;
+            self.hit_queue_badge.rect = None;
+            self.hit_badge.rect = None;
+            self.hit_cwd.rect = None;
+            self.hit_upgrade_cta.set_unless_dropdown(None, dropdown_open);
+        }
         let mut inline_edit_cursor: Option<(u16, u16)> = None;
         {
             self.sync_pending_user_input_marks();
@@ -2220,8 +2329,8 @@ impl AgentView {
         }
         if self.session.is_yolo() && !effective_plan {
             mode_flags_vec.push(PromptFlag {
-                text: "always-approve",
-                color: None,
+                text: "YOLO",
+                color: Some(theme.accent_yolo),
                 bold: false,
             });
         }
@@ -2736,6 +2845,49 @@ impl AgentView {
             if let Some(escapes) = prompt_result_inner.post_flush_escapes {
                 prompt_post_flush = Some(escapes.into());
             }
+            // Far-right two-line context, top-aligned with the borderless
+            // meta + typing rows:
+            //   Grok 4.5 (high) · auto   123k
+            //   ❯ type here             /500k
+            if context_stack_drawn
+                && let Some((ref used_s, ref total_s, color)) = context_stack
+            {
+                use unicode_width::UnicodeWidthStr;
+                let col_w = used_s
+                    .width()
+                    .max(total_s.width())
+                    .max(5) as u16;
+                let gap = 1u16;
+                let stack_x = layout.prompt.x + layout.prompt.width + gap;
+                // Top-align so used sits on the model/mode meta row and total
+                // sits on the typing row (not vertically centered).
+                let stack_h = 2u16.min(layout.prompt.height.max(1));
+                let stack_y = layout.prompt.y;
+                let style = Style::default().fg(color).bg(theme.bg_base);
+                // Right-align within the column so `/500k` and `123k` share an edge.
+                let used_w = used_s.width() as u16;
+                let total_w = total_s.width() as u16;
+                let used_x = stack_x + col_w.saturating_sub(used_w);
+                let total_x = stack_x + col_w.saturating_sub(total_w);
+                buf.set_stringn(used_x, stack_y, used_s, col_w as usize, style);
+                if stack_h >= 2 {
+                    buf.set_stringn(
+                        total_x,
+                        stack_y + 1,
+                        total_s,
+                        col_w as usize,
+                        style,
+                    );
+                }
+                self.hit_context.rect = Some(Rect {
+                    x: stack_x,
+                    y: stack_y,
+                    width: col_w,
+                    height: stack_h,
+                });
+            } else {
+                self.hit_context.rect = None;
+            }
         }
         if self.prompt.file_search_visible() {
             use crate::views::file_search::dropdown::{MAX_DROPDOWN_ROWS, render_dropdown};
@@ -3136,7 +3288,7 @@ impl AgentView {
                             };
                             hints.push(HintItem::new(key!('f', CONTROL), label));
                         }
-                        hints.push(HintItem::new(key!('o', CONTROL), "always-approve"));
+                        hints.push(HintItem::new(key!('o', CONTROL), "YOLO"));
                         hints.push(HintItem::new(key!('c', CONTROL), "cancel"));
                         hints
                     }

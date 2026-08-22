@@ -122,7 +122,7 @@ pub enum SessionEvent {
     },
     /// A `/goal` finished (status → Complete). Carries the goal's total
     /// elapsed time across all its turns, distinct from the per-turn
-    /// "Worked for" marker.
+    /// Compact `"w:Xs"` turn marker.
     GoalCompleted {
         /// Goal end-to-end elapsed time (`GoalUpdated.elapsed_ms`).
         elapsed: Duration,
@@ -142,13 +142,15 @@ impl SessionEvent {
     /// Format the event as a human-readable string.
     pub fn message(&self) -> String {
         match self {
+            // Compact right-gutter forms only — painted under the timestamp
+            // on the last response line (or right-aligned when standalone).
             // Deliberately period-less — don't re-punctuate.
             SessionEvent::TurnCompleted {
                 elapsed: Some(elapsed),
             } => {
-                format!("Worked for {}", format_duration(*elapsed))
+                format!("w:{}", format_duration(*elapsed))
             }
-            SessionEvent::TurnCompleted { elapsed: None } => "Turn completed.".to_string(),
+            SessionEvent::TurnCompleted { elapsed: None } => "complete".to_string(),
             SessionEvent::TurnCancelled { elapsed } => {
                 format!("Turn cancelled by user in {}.", format_duration(*elapsed))
             }
@@ -318,6 +320,10 @@ pub struct SessionEventBlock {
     /// Cleared when the completion folds into the uncommitted tail marker;
     /// a committed tail (minimal print-once) gets a fresh row instead.
     pub parked: bool,
+    /// Duration is painted on the preceding agent message's last line (under
+    /// the timestamp). This marker stays in the scrollback for state / stop-
+    /// hook merge but contributes **zero rows** until hooks force it visible.
+    pub inline: bool,
 }
 
 impl SessionEventBlock {
@@ -328,6 +334,7 @@ impl SessionEventBlock {
             stop_hooks: Vec::new(),
             prompt_id: None,
             parked: false,
+            inline: false,
         }
     }
 
@@ -343,6 +350,8 @@ impl SessionEventBlock {
             stop_hooks,
             prompt_id,
             parked: false,
+            // Hook-carrying markers must stay visible for the summary row.
+            inline: false,
         }
     }
 
@@ -378,8 +387,8 @@ impl SessionEventBlock {
     /// detail lines when expanded.
     ///
     /// The summary spans are decoration — [`Selectable::Spans`] keeps
-    /// drag-copy on the marker text only, so a copied "Worked for
-    /// 4.4s" never drags the padding and hook counts along.
+    /// drag-copy on the marker text only, so a copied `"w:4.4s"` never
+    /// drags the padding and hook counts along.
     fn append_stop_hooks(&self, lines: &mut Vec<BlockLine>, ctx: &BlockContext) {
         use super::tool::hook::{render_hooks_for_mode, render_stop_hooks_summary};
 
@@ -399,16 +408,27 @@ impl SessionEventBlock {
         // (a long TurnFailed error) the summary would land mid-paragraph.
         let single_line = lines.len() == 1;
         if let Some(first) = lines.first_mut() {
-            let text = crate::scrollback::types::line_plain_text(&first.content);
-            let text_width = unicode_width::UnicodeWidthStr::width(text.as_str());
-            // Restrict drag-copy to the marker text span(s) before padding.
-            let text_spans = first.content.spans.len();
-            if single_line && text_width + 2 + summary_width <= avail {
-                let pad = avail - text_width - summary_width;
-                first.content.spans.push(Span::raw(" ".repeat(pad)));
-                first.content.spans.extend(summary);
-                first.selectable = Selectable::Spans(0..text_spans);
-                first.selection_text = Some(text);
+            // Prefer the explicit selection payload (compact label without
+            // right-align pad) when present; else the full plain line.
+            let marker_text = first
+                .selection_text
+                .clone()
+                .unwrap_or_else(|| crate::scrollback::types::line_plain_text(&first.content));
+            let marker_width = unicode_width::UnicodeWidthStr::width(marker_text.as_str());
+            if single_line && marker_width + 2 + summary_width <= avail {
+                // Rebuild as: left-aligned compact marker + pad + hook summary.
+                // (A prior right-align pad is discarded so hooks keep the right edge.)
+                let theme = Theme::current();
+                let style = theme.muted();
+                let pad = avail - marker_width - summary_width;
+                first.content = Line::from({
+                    let mut spans = vec![Span::styled(marker_text.clone(), style)];
+                    spans.push(Span::raw(" ".repeat(pad)));
+                    spans.extend(summary);
+                    spans
+                });
+                first.selectable = Selectable::Spans(0..1);
+                first.selection_text = Some(marker_text);
             } else {
                 // No room on the marker line (or a wrapped marker) —
                 // right-justify on its own line below the text.
@@ -533,6 +553,13 @@ impl BlockContent for SessionEventBlock {
             return self.recap_output(ctx, summary);
         }
 
+        // Duration lives on the agent message's last line; keep the marker
+        // for state/hooks but take no scrollback rows. Becoming non-empty
+        // when stop hooks land (via append below) re-surfaces the marker.
+        if self.inline && !self.has_stop_hook_content() {
+            return BlockOutput { lines: vec![] };
+        }
+
         let theme = Theme::current();
         // Failures and re-auth / context-overflow prompts are actionable, not
         // informational — render them in the warning color, not muted noise.
@@ -548,21 +575,51 @@ impl BlockContent for SessionEventBlock {
         };
 
         let text = self.event.message();
-        let wrapped = if text.contains('\n') {
+        // Compact turn-done markers ("w:3.0s" / "complete") sit under the
+        // timestamp gutter on the right. Longer outcomes (cancel / fail /
+        // halt) stay left-aligned.
+        let right_align = matches!(self.event, SessionEvent::TurnCompleted { .. });
+        let mut lines: Vec<BlockLine> = if right_align && !text.contains('\n') {
+            let avail = ctx.width as usize;
+            let text_w = unicode_width::UnicodeWidthStr::width(text.as_str());
+            let pad = avail.saturating_sub(text_w);
+            let line = if pad > 0 {
+                Line::from(vec![
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(text.clone(), style),
+                ])
+            } else {
+                Line::from(Span::styled(text.clone(), style))
+            };
+            // Selectable payload is the compact label only (no leading pad).
+            vec![BlockLine {
+                content: line,
+                selectable: if pad > 0 {
+                    Selectable::Spans(1..2)
+                } else {
+                    Selectable::All
+                },
+                selection_range: Some(0),
+                selection_text: Some(text),
+                ..Default::default()
+            }]
+        } else if text.contains('\n') {
             let input_lines = text
                 .split('\n')
                 .map(|s| Line::from(Span::styled(s.to_owned(), style)));
             word_wrap_lines(input_lines, ctx.width as usize)
+                .into_iter()
+                .map(|line| BlockLine::styled(line).with_selection_range(Some(0)))
+                .collect()
         } else {
             word_wrap_lines(
                 std::iter::once(Line::from(Span::styled(text, style))),
                 ctx.width as usize,
             )
-        };
-        let mut lines: Vec<BlockLine> = wrapped
             .into_iter()
             .map(|line| BlockLine::styled(line).with_selection_range(Some(0)))
-            .collect();
+            .collect()
+        };
 
         if lines.is_empty() {
             lines.push(BlockLine::styled(Line::from("")).with_selection_range(Some(0)));
@@ -669,7 +726,13 @@ mod tests {
         let event = SessionEvent::TurnCompleted {
             elapsed: Some(Duration::from_secs(125)),
         };
-        assert_eq!(event.message(), "Worked for 2m5s");
+        assert_eq!(event.message(), "w:2m5s");
+    }
+
+    #[test]
+    fn turn_completed_without_elapsed_is_complete() {
+        let event = SessionEvent::TurnCompleted { elapsed: None };
+        assert_eq!(event.message(), "complete");
     }
 
     #[test]
@@ -1170,7 +1233,7 @@ mod tests {
         assert_eq!(out.lines.len(), 1, "collapsed marker stays a single line");
         let text = plain(&out.lines[0]);
         assert!(
-            text.starts_with("Worked for 5.0s"),
+            text.starts_with("w:5.0s"),
             "marker text keeps the left edge: {text}"
         );
         assert!(
@@ -1188,20 +1251,17 @@ mod tests {
             "only the marker text span is selectable: {:?}",
             out.lines[0].selectable
         );
-        assert_eq!(
-            out.lines[0].selection_text.as_deref(),
-            Some("Worked for 5.0s")
-        );
+        assert_eq!(out.lines[0].selection_text.as_deref(), Some("w:5.0s"));
     }
 
     #[test]
     fn stop_hooks_summary_wraps_to_own_line_when_narrow() {
         let block = completed_with_stop_hooks();
-        // "Worked for 5.0s" is 15 cols; the summary is 16 — no room
-        // at width 30, so the summary right-justifies on its own line.
+        // "w:5.0s" is 6 cols; the summary is ~16 — no room at width 20,
+        // so the summary right-justifies on its own line.
         let out = block.output(&BlockContext {
             mode: DisplayMode::Collapsed,
-            width: 30,
+            width: 20,
             ..ctx()
         });
         assert_eq!(out.lines.len(), 2);
@@ -1209,7 +1269,7 @@ mod tests {
         assert!(summary_line.ends_with("stop  [hooks: 1]"));
         assert_eq!(
             unicode_width::UnicodeWidthStr::width(summary_line.as_str()),
-            30
+            20
         );
         assert!(
             matches!(out.lines[1].selectable, Selectable::None),
@@ -1308,7 +1368,7 @@ mod tests {
             mode: DisplayMode::Collapsed,
             ..ctx()
         });
-        assert_eq!(plain(&out.lines[0]), "Worked for 5.0s");
+        assert_eq!(plain(&out.lines[0]).trim(), "w:5.0s");
     }
 
     #[test]
@@ -1353,6 +1413,7 @@ mod tests {
             stop_hooks: Vec::new(),
             prompt_id: None,
             parked: true,
+            inline: false,
         }
     }
 
@@ -1382,6 +1443,40 @@ mod tests {
         // transcript suffix.
         let block = parked_marker();
         let out = block.output(&ctx());
-        assert_eq!(plain(&out.lines[0]), "Worked for 24s");
+        // Right-aligned compact marker under the timestamp gutter.
+        assert_eq!(plain(&out.lines[0]).trim(), "w:24s");
+    }
+
+    #[test]
+    fn turn_completed_marker_is_right_aligned() {
+        let block = SessionEventBlock::new(SessionEvent::TurnCompleted {
+            elapsed: Some(Duration::from_secs(5)),
+        });
+        let out = block.output(&ctx());
+        let text = plain(&out.lines[0]);
+        assert!(text.ends_with("w:5.0s"), "compact label on the right: {text:?}");
+        assert_eq!(
+            unicode_width::UnicodeWidthStr::width(text.as_str()),
+            80,
+            "pad fills the content width so the label sits under the timestamp"
+        );
+        assert_eq!(out.lines[0].selection_text.as_deref(), Some("w:5.0s"));
+    }
+
+    #[test]
+    fn complete_marker_is_right_aligned_like_w() {
+        let block = SessionEventBlock::new(SessionEvent::TurnCompleted { elapsed: None });
+        let out = block.output(&ctx());
+        let text = plain(&out.lines[0]);
+        assert!(
+            text.ends_with("complete"),
+            "unknown-elapsed completion uses compact 'complete' on the right: {text:?}"
+        );
+        assert_eq!(
+            unicode_width::UnicodeWidthStr::width(text.as_str()),
+            80,
+            "same gutter placement as w:Xs"
+        );
+        assert_eq!(out.lines[0].selection_text.as_deref(), Some("complete"));
     }
 }

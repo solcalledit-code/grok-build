@@ -518,6 +518,19 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_finished_thinking_shows_thought_for() {
+        let mut block = ThinkingBlock::new("hello world");
+        block.set_elapsed_time_ms(Some(2_500));
+        let out = block.output(&ctx(DisplayMode::Collapsed, 40));
+        assert_eq!(out.lines.len(), 1);
+        let text = crate::scrollback::types::line_plain_text(&out.lines[0].content);
+        assert!(
+            text.starts_with("Thought for 2.5s"),
+            "normal thought header: {text:?}"
+        );
+    }
+
+    #[test]
     fn thinking_body_lines_keep_markdown_range_ids() {
         let mut appearance = AppearanceConfig::default();
         appearance.scrollback.blocks.thinking.header = false;

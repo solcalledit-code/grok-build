@@ -1,5 +1,5 @@
 //! PTY: a parked wait produces two static markers — the park pushes a plain
-//! "Worked for X" line (the still-running work shows on the status row's
+//! "w: X" line (the still-running work shows on the status row's
 //! "… still running" cue, not in the transcript) and the turn that follows ends
 //! with its own marker below. A prompt typed mid-park is cancel-and-send:
 //! the shell silently cancels the parked turn (no "Turn cancelled by user"
@@ -117,7 +117,7 @@ async fn endline_park_two_static_markers() {
     // Park: the first static marker reads as a plain completion; the
     // still-running work shows on the status row's watching cue instead.
     harness
-        .wait_for_text("Worked for", Duration::from_secs(90))
+        .wait_for_text("w:", Duration::from_secs(90))
         .unwrap_or_else(|_| {
             panic!(
                 "parked marker never appeared; screen:\n{}\n--- non-system messages ---\n{}",
@@ -134,12 +134,12 @@ async fn endline_park_two_static_markers() {
             )
         });
     // The status row's cue is the only "still running" on screen — the
-    // parked marker line itself stays a plain "Worked for X".
+    // parked marker line itself stays a plain "w: X".
     let screen = harness.screen_contents();
     assert!(
         screen
             .lines()
-            .filter(|l| l.contains("Worked for"))
+            .filter(|l| l.contains("w:"))
             .all(|l| !l.contains("still running")),
         "the parked marker carries no still-running suffix; screen:\n{screen}"
     );
@@ -170,7 +170,7 @@ async fn endline_park_two_static_markers() {
     harness.inject_keys(b"g").expect("goto transcript top");
 
     // Two static markers: the park line unchanged above the promoted prompt
-    // and the new turn's final marker below it — both plain "Worked for X"
+    // and the new turn's final marker below it — both plain "w: X"
     // lines (no still-running suffix; the bg command is still gated, so the
     // status row legitimately shows "1 command still running" — scope the
     // suffix check to the marker lines) — with NO cancelled marker anywhere
@@ -180,17 +180,17 @@ async fn endline_park_two_static_markers() {
         let screen = harness.screen_contents();
         // Positional: park marker ABOVE the promoted prompt ABOVE the final
         // marker (screen text is row-major), both markers intact.
-        screen.matches("Worked for").count() == 2
+        screen.matches("w:").count() == 2
             && screen
                 .lines()
-                .filter(|l| l.contains("Worked for"))
+                .filter(|l| l.contains("w:"))
                 .all(|l| !l.contains("still running"))
             && !screen.contains("Turn cancelled by user")
             && matches!(
                 (
-                    screen.find("Worked for"),
+                    screen.find("w:"),
                     screen.find("hurry up please"),
-                    screen.rfind("Worked for"),
+                    screen.rfind("w:"),
                 ),
                 (Some(park), Some(prompt), Some(fin)) if park < prompt && prompt < fin
             )

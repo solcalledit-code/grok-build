@@ -90,6 +90,9 @@ impl Theme {
 
             accent_plan: GOLD,
 
+            // Pure purple (G=0), max channel matched to GOLD's 235.
+            accent_yolo: rgb(164, 0, 235), // #A400EB
+
             accent_verify: PURPLE,
 
             accent_feedback: TEAL,

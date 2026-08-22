@@ -110,16 +110,23 @@ Set reasoning effort on the **current** model without reselecting it. Levels are
 /effort high
 ```
 
-### `/always-approve` and `/auto`
+### `/always-approve`
 
-Both are real toggles for the permission mode: they stay in the menu, and running the mode you're already in turns it back off.
+`/always-approve` is a real toggle for Always-approve (YOLO): running it when already on turns it back off (Ask). Auto is not offered in this fork — Shift+Tab cycles **Normal → Plan → Always-approve**.
 
 | Command | When off | When already on |
 |---|---|---|
 | `/always-approve` | Skip all permission prompts | Back to ask |
-| `/auto` | Classifier approves safe tools (dangerous ones may still prompt) | Back to ask |
 
-Running one while the other is active switches modes — for example, `/auto` while always-approve is on switches to auto. `/auto` only appears when the auto permission-mode feature is enabled. You can also change mode with `Shift+Tab` (cycles Normal / Plan / Always-approve), `Ctrl+O`, or `/settings`.
+You can also change mode with `Shift+Tab`, `Ctrl+O`, or `/settings`.
+
+This fork pins the session model when you enter a mode:
+
+| Mode | Model |
+|---|---|
+| Normal | Grok 4.6 at `xhigh` |
+| Plan | Grok 4.6 at `xhigh` |
+| Always-approve | Grok 4.6 at `medium` |
 
 ### `/multiline`
 

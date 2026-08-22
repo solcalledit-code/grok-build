@@ -38,9 +38,9 @@ async fn interjection_reaches_model_in_same_turn() {
     tokio::time::timeout(Duration::from_secs(10), turn_one.wait_blocked())
         .await
         .expect("turn 1 reached completion barrier");
-    // Still mid-stream (hold gates completion) — not "Worked for".
+    // Still mid-stream (hold gates completion) — not "w:".
     assert!(
-        !harness.contains_text("Worked for"),
+        !harness.contains_text("w:"),
         "turn must still be open before send-now\nscreen:\n{}",
         harness.screen_contents()
     );

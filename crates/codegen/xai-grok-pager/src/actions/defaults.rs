@@ -732,8 +732,8 @@ pub(super) fn default_actions(
         // ── Agent ────────────────────────────────────────────────────
         ActionDef {
             id: ActionId::ToggleYolo,
-            label: "yolo",
-            description: "Toggle always-approve",
+            label: "YOLO",
+            description: "Toggle YOLO mode",
             default_key: key!('o', CONTROL),
             alt_keys: vec![],
             category: Category::Session,
@@ -742,7 +742,7 @@ pub(super) fn default_actions(
             hint_key_display: None,
             requires_confirmation: false,
             long_help: Some(
-                "Turns auto-approve (YOLO) on or off for this session.\nWhile on, the agent runs every tool call (edits, shell, deletes) with no per-action confirmation.\nSame state as the Shift+Tab cycle's Always-Approve; use with care.",
+                "Turns YOLO (auto-approve) on or off for this session.\nWhile on, the agent runs every tool call (edits, shell, deletes) with no per-action confirmation.\nSame state as the Shift+Tab cycle's YOLO mode; use with care.",
             ),
         },
         ActionDef {
@@ -1096,8 +1096,8 @@ pub(super) fn default_actions(
         // view (and from inside the session overlay).
         ActionDef {
             id: ActionId::DashboardToggleAutoApprove,
-            label: "always-approve",
-            description: "Toggle always-approve",
+            label: "YOLO",
+            description: "Toggle YOLO mode",
             default_key: key!('o', CONTROL),
             alt_keys: vec![],
             category: Category::Dashboard,

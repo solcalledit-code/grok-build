@@ -234,9 +234,9 @@ impl AgentView {
         let agent_output_epoch = self.session.tracker.agent_output_epoch();
         let mut block = crate::scrollback::blocks::SessionEventBlock::new(
             crate::scrollback::blocks::SessionEvent::TurnCompleted {
-                // Unknown elapsed renders as "Worked for 0.0s" rather than
-                // falling back to `None`'s bare "Turn completed." — the park
-                // boundary should read like every other turn marker.
+                // Unknown elapsed renders as "w:0.0s" rather than falling
+                // back to `None`'s bare "complete" — the park boundary
+                // should read like every other timed turn marker.
                 elapsed: Some(self.turn_elapsed().unwrap_or_default()),
             },
         );
@@ -432,10 +432,29 @@ impl AgentView {
         ) {
             return;
         }
+        // Plain successful completion (no stop hooks): paint `w:Xs` /
+        // `complete` under the timestamp on the preceding agent message's
+        // last line and keep an inline (zero-height) marker for state /
+        // later stop-hook merge — saves a full scrollback line. Failures,
+        // cancels, hook summaries, and tool-only turns still get a visible
+        // marker row.
+        let mut inline = false;
+        if stop_hooks.is_empty()
+            && matches!(
+                &event,
+                crate::scrollback::blocks::SessionEvent::TurnCompleted { .. }
+            )
+        {
+            let label = event.message();
+            if self.scrollback.attach_work_footer_to_tail_agent(label) {
+                inline = true;
+            }
+        }
         // The marker keeps its turn's pid for the tail-merge attribution check.
-        let block = crate::scrollback::blocks::SessionEventBlock::with_stop_hooks(
+        let mut block = crate::scrollback::blocks::SessionEventBlock::with_stop_hooks(
             event, stop_hooks, prompt_id,
         );
+        block.inline = inline;
         self.scrollback
             .push_block(crate::scrollback::block::RenderBlock::SessionEvent(block));
     }

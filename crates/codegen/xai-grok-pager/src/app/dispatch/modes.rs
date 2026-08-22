@@ -5,9 +5,99 @@ use super::queue::{maybe_drain_queue, note_peek_page_flip};
 use super::session::lifecycle::skip_picker_and_create_session;
 use super::settings::ui::{refresh_open_settings_modals, save_success_toast};
 use crate::app::actions::Effect;
+use crate::app::agent_view::AgentView;
 use crate::app::app_view::{ActiveView, AppView};
 use agent_client_protocol as acp;
+use xai_grok_shell::sampling::types::ReasoningEffort;
 use xai_grok_telemetry::session_ctx::log_event;
+
+/// Fork: Auto is not a Shift+Tab / `/settings` / `/auto` stop.
+/// Remote settings cannot turn the visible Auto mode back on.
+pub(crate) const AUTO_MODE_OFFERED: bool = false;
+
+/// Effort pinned to the visible session mode.
+/// Plan and Normal use grok-4.6 `xhigh`; Always-approve uses grok-4.6 `medium`.
+fn mode_pinned_effort(in_plan: bool, in_yolo: bool) -> ReasoningEffort {
+    if in_yolo && !in_plan {
+        ReasoningEffort::Medium
+    } else {
+        ReasoningEffort::Xhigh
+    }
+}
+
+fn mode_pin_target(agent: &AgentView) -> Option<(acp::ModelId, ReasoningEffort)> {
+    let model_id = agent.session.models.resolve_grok_46()?;
+    let in_plan = agent.plan_mode_pending.unwrap_or(agent.plan_mode_active);
+    let in_yolo = agent.session.is_yolo();
+    Some((model_id, mode_pinned_effort(in_plan, in_yolo)))
+}
+
+/// Session-create fallback when CLI `-m` did not stash a switch: grok-4.6
+/// plus the effort for the agent's current visible mode.
+pub(crate) fn mode_pin_switch_for(
+    agent: &AgentView,
+) -> Option<(acp::ModelId, Option<ReasoningEffort>)> {
+    let (model_id, effort) = mode_pin_target(agent)?;
+    if agent.session.models.current.as_ref() == Some(&model_id)
+        && agent.session.models.reasoning_effort == Some(effort)
+    {
+        return None;
+    }
+    Some((model_id, Some(effort)))
+}
+
+/// Prepare a mode-pinned grok-4.6 switch. Returns `None` when the catalog
+/// has no grok-4.6 (unit tests), the session already matches, or the
+/// switch is only stashed for session create.
+fn take_mode_pin_for_active(app: &mut AppView) -> Option<(acp::ModelId, ReasoningEffort)> {
+    let ActiveView::Agent(id) = app.active_view else {
+        return None;
+    };
+    let agent = app.agents.get_mut(&id)?;
+    let (model_id, effort) = mode_pin_target(agent)?;
+    if agent.session.models.current.as_ref() == Some(&model_id)
+        && agent.session.models.reasoning_effort == Some(effort)
+    {
+        return None;
+    }
+    if agent.session.session_id.is_none() {
+        agent.session.deferred_model_switch = Some((model_id, Some(effort)));
+        return None;
+    }
+    Some((model_id, effort))
+}
+
+fn switch_effects_from_pin(
+    app: &mut AppView,
+    pin: Option<(acp::ModelId, ReasoningEffort)>,
+) -> Vec<Effect> {
+    let Some((model_id, effort)) = pin else {
+        return vec![];
+    };
+    let ActiveView::Agent(id) = app.active_view else {
+        return vec![];
+    };
+    let Some(agent) = app.agents.get_mut(&id) else {
+        return vec![];
+    };
+    let Some(session_id) = agent.session.session_id.clone() else {
+        return vec![];
+    };
+    agent.session.model_switch_pending = true;
+    vec![Effect::SwitchModel {
+        agent_id: id,
+        session_id,
+        model_id,
+        effort: Some(effort),
+        prev_model_id: None,
+    }]
+}
+
+/// Apply the mode-pinned grok-4.6 + effort for the active agent.
+pub(super) fn apply_mode_pinned_model(app: &mut AppView) -> Vec<Effect> {
+    let pin = take_mode_pin_for_active(app);
+    switch_effects_from_pin(app, pin)
+}
 
 /// Show the current plan: if a plan file exists, open it in the preview
 /// overlay popover. If no plan has been written yet, show a toast.
@@ -81,6 +171,7 @@ pub(super) fn dispatch_enter_plan_mode(
             .enqueue_prompt_with_skill_tokens(desc, skill_token_ranges);
         let drain = maybe_drain_queue(agent);
         note_peek_page_flip(app, id, drain.page_flip_entry);
+        let pin = take_mode_pin_for_active(app);
         let mut effects = Vec::with_capacity(1);
         for eff in drain.effects {
             match eff {
@@ -98,6 +189,8 @@ pub(super) fn dispatch_enter_plan_mode(
                         text,
                         prompt_id,
                         skill_token_ranges,
+                        model_id: pin.as_ref().map(|(id, _)| id.clone()),
+                        effort: pin.as_ref().map(|(_, e)| *e),
                     });
                 }
                 other => effects.push(other),
@@ -110,13 +203,17 @@ pub(super) fn dispatch_enter_plan_mode(
                 session_id,
                 mode_id,
             });
+            effects.extend(switch_effects_from_pin(app, pin));
         }
         effects
     } else {
-        vec![Effect::SetSessionMode {
+        let pin = take_mode_pin_for_active(app);
+        let mut effects = vec![Effect::SetSessionMode {
             session_id,
             mode_id,
-        }]
+        }];
+        effects.extend(switch_effects_from_pin(app, pin));
+        effects
     }
 }
 
@@ -182,10 +279,12 @@ pub(super) fn set_plan_mode(
         xai_grok_tools::types::SessionMode::Default.as_id()
     });
 
-    vec![Effect::SetSessionMode {
+    let mut effects = vec![Effect::SetSessionMode {
         session_id,
         mode_id,
-    }]
+    }];
+    effects.extend(apply_mode_pinned_model(app));
+    effects
 }
 
 /// Format the `Plan mode` toast. Non-destructive in both directions
@@ -399,11 +498,13 @@ pub(super) fn set_yolo_mode(app: &mut AppView, new: bool) -> Vec<Effect> {
     // Forward write is always "ask" or "always-approve" (bool entry
     // point). Rollback uses `prev_canonical` with LIVE precedence.
     let canonical: &'static str = if new { "always-approve" } else { "ask" };
-    vec![Effect::PersistPermissionMode {
+    let mut effects = vec![Effect::PersistPermissionMode {
         canonical,
         session_id,
         persist: crate::app::actions::PermissionModePersist::WithRollback(prev_canonical),
-    }]
+    }];
+    effects.extend(apply_mode_pinned_model(app));
+    effects
 }
 
 /// Set permission mode by typed kind. Entry point from the settings
@@ -470,11 +571,13 @@ pub(super) fn set_permission_mode(
         app.show_toast(&permission_mode_toast(kind));
     }
 
-    vec![Effect::PersistPermissionMode {
+    let mut effects = vec![Effect::PersistPermissionMode {
         canonical: kind.as_canonical(),
         session_id,
         persist: crate::app::actions::PermissionModePersist::WithRollback(prev_canonical),
-    }]
+    }];
+    effects.extend(apply_mode_pinned_model(app));
+    effects
 }
 
 /// Build the toast for a `permission_mode` commit. `AlwaysApprove`
@@ -603,8 +706,9 @@ fn collapse_to_ask_for_nudge_jump(app: &mut AppView) -> Option<Vec<Effect>> {
 /// plan-nudge acceptance for an agent the user isn't viewing.
 pub(super) fn dispatch_cycle_mode_and_sync(app: &mut AppView) -> Vec<Effect> {
     app.permission_mode_from_soft_default = false;
-    let effects = dispatch_cycle_mode_inner(app);
+    let mut effects = dispatch_cycle_mode_inner(app);
     sync_active_auto_flag(app);
+    effects.extend(apply_mode_pinned_model(app));
     effects
 }
 

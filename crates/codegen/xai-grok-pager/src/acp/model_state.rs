@@ -300,6 +300,59 @@ impl ModelState {
             Some(self.available.first()?.0.clone())
         }
     }
+
+    /// Target for a click on the model name: Grok 4.6 with `xhigh` ↔ `low`.
+    ///
+    /// Prefers a catalog Grok 4.6 entry. If none is listed, toggles those
+    /// two effort levels on the current model. Returns `None` when there
+    /// is no model, or when the target does not offer the next level.
+    pub fn toggle_xhigh_low_target(&self) -> Option<(acp::ModelId, ReasoningEffort)> {
+        let model_id = self
+            .resolve_grok_46()
+            .or_else(|| self.current.clone())?;
+        let next = match self.reasoning_effort {
+            Some(ReasoningEffort::Low) => ReasoningEffort::Xhigh,
+            _ => ReasoningEffort::Low,
+        };
+        self.resolve_effort_for_model(&model_id, next.as_str())
+            .ok()
+            .map(|effort| (model_id, effort))
+    }
+
+    /// Catalog id for Grok 4.6, if one is listed.
+    pub(crate) fn resolve_grok_46(&self) -> Option<acp::ModelId> {
+        if let Some(id) = self.current.as_ref()
+            && self.is_grok_46(id)
+        {
+            return Some(id.clone());
+        }
+        self.available.iter().find_map(|(id, info)| {
+            if is_grok_46_id(id.0.as_ref()) || is_grok_46_name(&info.name) {
+                Some(id.clone())
+            } else {
+                None
+            }
+        })
+    }
+
+    fn is_grok_46(&self, id: &acp::ModelId) -> bool {
+        if is_grok_46_id(id.0.as_ref()) {
+            return true;
+        }
+        self.available
+            .get(id)
+            .is_some_and(|info| is_grok_46_name(&info.name))
+    }
+}
+
+fn is_grok_46_id(id: &str) -> bool {
+    let id = id.to_ascii_lowercase();
+    id == "grok-4.6" || id.starts_with("grok-4.6") || id == "grok-4-6" || id.starts_with("grok-4-6")
+}
+
+fn is_grok_46_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == "grok 4.6" || name.starts_with("grok 4.6")
 }
 
 impl From<Option<acp::SessionModelState>> for ModelState {
@@ -642,5 +695,64 @@ mod tests {
             !state_with_meta(Some(serde_json::json!({ "inputModalities": ["text"] })))
                 .current_model_accepts_images()
         );
+    }
+
+    fn grok46_state(current_effort: ReasoningEffort) -> ModelState {
+        let id = acp::ModelId::new(Arc::from("grok-4.6"));
+        let mut state = ModelState::default();
+        state.available.insert(
+            id.clone(),
+            acp::ModelInfo::new(id.clone(), "Grok 4.6".to_string()).meta(
+                serde_json::json!({ "supportsReasoningEffort": true })
+                    .as_object()
+                    .cloned(),
+            ),
+        );
+        state.set_current(id, Some(current_effort));
+        state
+    }
+
+    #[test]
+    fn toggle_xhigh_low_swaps_the_pair_on_grok_46() {
+        let xhigh = grok46_state(ReasoningEffort::Xhigh);
+        let (id, next) = xhigh.toggle_xhigh_low_target().unwrap();
+        assert_eq!(id.0.as_ref(), "grok-4.6");
+        assert_eq!(next, ReasoningEffort::Low);
+
+        let low = grok46_state(ReasoningEffort::Low);
+        let (_, next) = low.toggle_xhigh_low_target().unwrap();
+        assert_eq!(next, ReasoningEffort::Xhigh);
+    }
+
+    #[test]
+    fn toggle_xhigh_low_prefers_grok_46_when_current_is_another_model() {
+        let grok46 = acp::ModelId::new(Arc::from("grok-4.6"));
+        let other = acp::ModelId::new(Arc::from("grok-4.5"));
+        let mut state = ModelState::default();
+        state.available.insert(
+            grok46.clone(),
+            acp::ModelInfo::new(grok46.clone(), "Grok 4.6".to_string()).meta(
+                serde_json::json!({ "supportsReasoningEffort": true })
+                    .as_object()
+                    .cloned(),
+            ),
+        );
+        state.available.insert(
+            other.clone(),
+            acp::ModelInfo::new(other.clone(), "Grok 4.5".to_string()).meta(
+                serde_json::json!({ "supportsReasoningEffort": true })
+                    .as_object()
+                    .cloned(),
+            ),
+        );
+        state.set_current(other, Some(ReasoningEffort::High));
+        let (id, next) = state.toggle_xhigh_low_target().unwrap();
+        assert_eq!(id.0.as_ref(), "grok-4.6");
+        assert_eq!(next, ReasoningEffort::Low);
+    }
+
+    #[test]
+    fn toggle_xhigh_low_none_without_current_model() {
+        assert!(ModelState::default().toggle_xhigh_low_target().is_none());
     }
 }

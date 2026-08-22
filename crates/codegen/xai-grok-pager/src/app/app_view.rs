@@ -1436,7 +1436,9 @@ impl AppView {
             cli_effort_token: None,
             default_yolo: false,
             permission_mode_from_soft_default: true,
-            auto_mode_gate: xai_grok_shell::util::config::auto_permission_mode_enabled_from_disk(),
+            // Fork: Auto is not a visible permission-mode stop.
+            auto_mode_gate: crate::app::dispatch::AUTO_MODE_OFFERED
+                && xai_grok_shell::util::config::auto_permission_mode_enabled_from_disk(),
             yolo_policy_block: None,
             yolo_launch_block_notice: None,
             screen_mode_switch_hint: None,
@@ -2292,6 +2294,11 @@ impl AppView {
             }
             self.last_known_terminal_rows = *rows;
             self.apply_effective_compact();
+            // Embedders (MC-Agents) resize the console after start; re-hide
+            // the OS scrollbar and clamp the buffer so the far-right strip
+            // does not reappear after MoveWindow.
+            #[cfg(windows)]
+            crate::app::maintain_windows_console_chrome();
         }
         if let Some(key) = key_event
             && let Some(pending) = &self.pending_action
@@ -4134,8 +4141,8 @@ impl AppView {
                             Vec::new();
                         if self.default_yolo {
                             flags_vec.push(crate::views::prompt_widget::PromptFlag {
-                                text: "always-approve",
-                                color: None,
+                                text: "YOLO",
+                                color: Some(crate::theme::Theme::current().accent_yolo),
                                 bold: false,
                             });
                         }

@@ -52,7 +52,7 @@ async fn drag_from_above_prompt_strip_pty() {
         .wait_for_text(ENTRY_WORD, Duration::from_secs(45))
         .expect("message rendered");
     harness
-        .wait_for_text("Worked for", Duration::from_secs(20))
+        .wait_for_text("w:", Duration::from_secs(20))
         .expect("turn marker rendered");
 
     harness.inject_keys(b"\t").expect("focus scrollback");
@@ -62,18 +62,13 @@ async fn drag_from_above_prompt_strip_pty() {
     let screen = harness.screen_contents();
     let (entry_row, entry_col) = locate_screen_text(&screen, ENTRY_WORD)
         .unwrap_or_else(|| panic!("could not locate {ENTRY_WORD:?}; screen:\n{screen}"));
-    // The strip row sits two rows above the prompt placeholder: placeholder,
-    // then the box's top border, then the gap row between the scrollback
-    // pane and the prompt box.
+    // Borderless prompt band: meta row (model/mode) directly above the
+    // typing/placeholder row, then a blank gap strip above the meta row
+    // between scrollback and the prompt band.
     let (placeholder_row, _) = locate_screen_text(&screen, "Build anything")
         .unwrap_or_else(|| panic!("could not locate the prompt placeholder; screen:\n{screen}"));
-    let border_row = placeholder_row - 1;
-    let border_line = screen.lines().nth(border_row as usize).unwrap_or("");
-    assert!(
-        border_line.contains('\u{256d}'),
-        "setup: prompt top border above the placeholder; line: {border_line:?}"
-    );
-    let strip_row = border_row - 1;
+    let meta_row = placeholder_row - 1;
+    let strip_row = meta_row - 1;
     let strip_line = screen.lines().nth(strip_row as usize).unwrap_or("");
     assert!(
         strip_line.trim().is_empty(),

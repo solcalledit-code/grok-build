@@ -4488,6 +4488,73 @@
         assert!(!pw.has_ghost_text());
     }
 
+    // ── Borderless meta row (agent-view shape) ──────────────────────
+
+    #[test]
+    fn borderless_puts_info_above_typing_with_no_outline() {
+        let mut pw = PromptWidget::new();
+        let style = PromptStyle {
+            focused: true,
+            show_prefix: true,
+            vpad_top: 0,
+            chrome: true,
+            chrome_pad_left: 1,
+            chrome_pad_right: 1,
+            show_borders: false,
+            ..Default::default()
+        };
+        let info = PromptInfo {
+            model_name: "Grok 4.5 (high)",
+            flags: &[PromptFlag {
+                text: "auto",
+                color: None,
+                bold: false,
+            }],
+            multiline: false,
+            usage_warning: None,
+            usage_warning_critical: false,
+        };
+        // height 2: meta + typing
+        let area = Rect::new(0, 0, 40, 2);
+        let mut buf = Buffer::empty(area);
+        pw.draw(&mut buf, area, None, &style, Some(&info), None);
+
+        // No rounded-box outline anywhere.
+        for y in 0..2 {
+            for x in 0..40 {
+                let sym = buf.cell((x, y)).unwrap().symbol();
+                assert!(
+                    !matches!(
+                        sym.chars().next(),
+                        Some('\u{256d}' | '\u{256e}' | '\u{2570}' | '\u{256f}' | '\u{2502}')
+                    ),
+                    "unexpected border glyph {sym:?} at ({x},{y})"
+                );
+            }
+        }
+
+        // Meta row (y=0) carries the model name; typing row (y=1) has the prefix.
+        let meta: String = (0..40)
+            .map(|x| buf.cell((x, 0)).unwrap().symbol().to_string())
+            .collect();
+        assert!(
+            meta.contains("Grok 4.5"),
+            "model on meta row: {meta:?}"
+        );
+        assert!(meta.contains("auto"), "mode on meta row: {meta:?}");
+        let typing: String = (0..40)
+            .map(|x| buf.cell((x, 1)).unwrap().symbol().to_string())
+            .collect();
+        // Prefix is ❯ (or legacy >) at the start of the content inset.
+        assert!(
+            typing.contains('\u{276f}') || typing.contains('>') || typing.contains('\u{203a}'),
+            "prefix on typing row: {typing:?}"
+        );
+
+        // Single-line height is meta + text only (no top/bottom border rows).
+        assert_eq!(pw.desired_height(40, &style, true, 20), 2);
+    }
+
     // ── Inline title on the top border ──────────────────────────────
 
     /// Bordered chrome style (the agent-view prompt shape) with an optional

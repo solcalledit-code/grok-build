@@ -13,6 +13,7 @@
 pub mod cache;
 pub mod color_support;
 mod grokday;
+mod grokgrey;
 mod groknight;
 pub mod md_style;
 pub mod osc11;
@@ -33,6 +34,8 @@ pub enum ThemeKind {
     TokyoNight = 2,
     RosePineMoon = 3,
     OscuraMidnight = 5,
+    /// Pure black canvas (fork default). No truecolor required.
+    GrokGrey = 6,
     /// Meta-variant: follow system dark/light appearance.
     ///
     /// Never stored in `cache::CURRENT` — resolved to a concrete
@@ -46,6 +49,7 @@ pub enum ThemeKind {
 impl ThemeKind {
     /// All theme kinds (including those that may not work on the current terminal).
     pub const ALL: &[ThemeKind] = &[
+        ThemeKind::GrokGrey,
         ThemeKind::GrokNight,
         ThemeKind::GrokDay,
         ThemeKind::TokyoNight,
@@ -61,7 +65,8 @@ impl ThemeKind {
         // Two possible results — pick the right const slice based on
         // the detected color level. No heap allocation needed.
         const ALL: &[ThemeKind] = ThemeKind::ALL;
-        const NO_TRUECOLOR: &[ThemeKind] = &[ThemeKind::GrokNight, ThemeKind::GrokDay];
+        const NO_TRUECOLOR: &[ThemeKind] =
+            &[ThemeKind::GrokGrey, ThemeKind::GrokNight, ThemeKind::GrokDay];
 
         if color_support::detect().has_truecolor() {
             ALL
@@ -73,6 +78,7 @@ impl ThemeKind {
     /// Human-readable display name.
     pub fn display_name(self) -> &'static str {
         match self {
+            Self::GrokGrey => "grokgrey",
             Self::GrokNight => "groknight",
             Self::TokyoNight => "tokyonight",
             Self::GrokDay => "grokday",
@@ -85,10 +91,11 @@ impl ThemeKind {
     /// Whether this theme requires truecolor (24-bit RGB) to look correct.
     ///
     /// TokyoNight uses blue-tinted backgrounds that lose their character
-    /// when quantized to 256 or 16 colors. GrokNight uses neutral grays
-    /// that survive quantization cleanly.
+    /// when quantized to 256 or 16 colors. GrokNight and GrokGrey use
+    /// neutral grays that survive quantization cleanly.
     pub fn requires_truecolor(self) -> bool {
         match self {
+            Self::GrokGrey => false,
             Self::GrokNight => false,
             Self::TokyoNight => true,
             Self::GrokDay => false,
@@ -105,6 +112,8 @@ impl ThemeKind {
         let lower = name.to_lowercase();
         match lower.as_str() {
             "auto" | "system" => Some(Self::Auto),
+            "grokgrey" | "grok-grey" | "grey" | "gray" | "grokblue" | "grok-blue"
+            | "blue" | "navy" | "dark-blue" | "darkblue" => Some(Self::GrokGrey),
             "groknight" | "grok-night" | "dark" => Some(Self::GrokNight),
             "tokyonight" | "tokyo-night" | "tokyo" => Some(Self::TokyoNight),
             "grokday" | "grok-day" | "light" | "day" => Some(Self::GrokDay),
@@ -143,17 +152,19 @@ pub fn canonical_name(value: &str) -> Option<&'static str> {
 pub fn display_name_for_canonical(value: &str) -> &str {
     match value {
         "auto" => "Auto",
+        "grokgrey" => "Grok Blue",
         "groknight" => "Grok Night",
         "grokday" => "Grok Day",
         "tokyonight" => "Tokyo Night",
         "rosepine-moon" => "Rose Pine Moon",
+        "oscura-midnight" => "Oscura Midnight",
         other => other,
     }
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::groknight()
+        Self::grokgrey()
     }
 }
 
@@ -200,6 +211,8 @@ impl Theme {
             fuzzy_accent: q(self.fuzzy_accent),
 
             accent_plan: q(self.accent_plan),
+
+            accent_yolo: q(self.accent_yolo),
 
             accent_verify: q(self.accent_verify),
 
@@ -270,14 +283,15 @@ impl Theme {
             return Self::terminal_default().quantized(level);
         }
         let base = match cache::current_kind() {
+            ThemeKind::GrokGrey => Self::grokgrey(),
             ThemeKind::GrokNight => Self::groknight(),
             ThemeKind::TokyoNight => Self::tokyonight(),
             ThemeKind::GrokDay => Self::grokday(),
             ThemeKind::RosePineMoon => Self::rosepine_moon(),
             ThemeKind::OscuraMidnight => Self::oscura_midnight(),
             // Auto is resolved to a concrete theme before being stored;
-            // if reached, fall back to GrokNight.
-            ThemeKind::Auto => Self::groknight(),
+            // if reached, fall back to the fork default.
+            ThemeKind::Auto => Self::grokgrey(),
         };
         // Sample polarity pre-quantization — post-quantize `bg_base` may
         // land on a named/indexed entry whose luminance is host-palette-
@@ -574,12 +588,13 @@ impl Theme {
             // sub-hue".
             //
             // Magenta family (assistant turn, mid-stream thinking,
-            // running indicator, context-overhead accent). All four use
-            // a purple/violet hue in both built-in themes.
+            // running indicator, context-overhead accent, YOLO purple).
+            // All use a purple/violet hue in both built-in themes.
             accent_assistant: magenta,
             accent_thinking: magenta,
             accent_running: magenta,
             accent_verify: magenta,
+            accent_yolo: magenta,
             // Red family — error states and diff deletes.
             accent_error: red,
             diff_delete_fg: red,
@@ -679,6 +694,7 @@ mod tests {
 
     #[test]
     fn is_auto_returns_false_for_concrete_variants() {
+        assert!(!ThemeKind::GrokGrey.is_auto());
         assert!(!ThemeKind::GrokNight.is_auto());
         assert!(!ThemeKind::GrokDay.is_auto());
         assert!(!ThemeKind::TokyoNight.is_auto());
@@ -699,6 +715,7 @@ mod tests {
     #[test]
     fn is_dark_classifies_built_in_themes() {
         // Sanity-check the polarity sampler against the theme catalog.
+        assert!(Theme::grokgrey().is_dark());
         assert!(Theme::groknight().is_dark());
         assert!(Theme::tokyonight().is_dark());
         assert!(Theme::rosepine_moon().is_dark());
@@ -775,17 +792,18 @@ mod tests {
 
     #[test]
     fn ansi16_overrides_magenta_family_shares_slot() {
-        // assistant turn, mid-stream thinking, running indicator, and
-        // context-overhead accent all use a purple/violet hue in truecolor.
-        // ANSI16 has one magenta slot per polarity, so they all fold
-        // onto it together — they live in different surfaces so the
-        // collision doesn't cause confusion.
+        // assistant turn, mid-stream thinking, running indicator,
+        // context-overhead accent, and YOLO purple all use a
+        // purple/violet hue in truecolor. ANSI16 has one magenta slot
+        // per polarity, so they all fold onto it together — they live
+        // in different surfaces so the collision doesn't cause confusion.
         use ratatui::style::Color;
         let t = Theme::groknight().ansi16_chrome_overrides(true);
         assert_eq!(t.accent_assistant, Color::LightMagenta);
         assert_eq!(t.accent_thinking, Color::LightMagenta);
         assert_eq!(t.accent_running, Color::LightMagenta);
         assert_eq!(t.accent_verify, Color::LightMagenta);
+        assert_eq!(t.accent_yolo, Color::LightMagenta);
     }
 
     #[test]
@@ -980,6 +998,7 @@ mod tests {
         };
         for &kind in ThemeKind::ALL {
             let theme = match kind {
+                ThemeKind::GrokGrey => Theme::grokgrey(),
                 ThemeKind::GrokNight => Theme::groknight(),
                 ThemeKind::GrokDay => Theme::grokday(),
                 ThemeKind::TokyoNight => Theme::tokyonight(),
@@ -1111,6 +1130,12 @@ mod tests {
     #[test]
     fn from_name_concrete_variants_still_work() {
         assert_eq!(
+            ThemeKind::from_name("grokgrey"),
+            Some(ThemeKind::GrokGrey)
+        );
+        assert_eq!(ThemeKind::from_name("grey"), Some(ThemeKind::GrokGrey));
+        assert_eq!(ThemeKind::from_name("gray"), Some(ThemeKind::GrokGrey));
+        assert_eq!(
             ThemeKind::from_name("groknight"),
             Some(ThemeKind::GrokNight)
         );
@@ -1142,6 +1167,10 @@ mod tests {
         let cases = [
             ("auto", ThemeKind::Auto),
             ("system", ThemeKind::Auto),
+            ("grokgrey", ThemeKind::GrokGrey),
+            ("grok-grey", ThemeKind::GrokGrey),
+            ("grey", ThemeKind::GrokGrey),
+            ("gray", ThemeKind::GrokGrey),
             ("groknight", ThemeKind::GrokNight),
             ("grok-night", ThemeKind::GrokNight),
             ("dark", ThemeKind::GrokNight),

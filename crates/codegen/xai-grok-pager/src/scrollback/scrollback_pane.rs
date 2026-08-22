@@ -813,6 +813,8 @@ impl ScrollbackPane {
         // overlay in EntryRenderer but adapted for the header render path + clip
         // (scratch buffer) case. Hover expansion works for pinned (absolute coords);
         // pushed headers always get the short format.
+        let first_content_y = content_area.y + if use_vpad { 1 } else { 0 };
+        let mut ts_x_end: Option<u16> = None;
         if ctx.appearance.show_timestamps
             && !output.lines.is_empty()
             && matches!(
@@ -821,7 +823,6 @@ impl ScrollbackPane {
             )
             && let Some(ts) = entry.created_at
         {
-            let first_content_y = content_area.y + if use_vpad { 1 } else { 0 };
             let ts_hovered = mouse_pos.is_some_and(|(mx, my)| {
                 my == first_content_y
                     && mx >= content_area.x + content_area.width.saturating_sub(10)
@@ -839,6 +840,30 @@ impl ScrollbackPane {
                 let ts_x = content_area.x + content_area.width - ts_width;
                 let ts_style = Style::default().fg(theme.gray);
                 buf.set_string_safe(ts_x, first_content_y, &ts_str, ts_style);
+                ts_x_end = Some(ts_x);
+            }
+        }
+
+        // Compact `w:Xs` under the timestamp on the last visible content line
+        // (mirrors EntryRenderer so sticky headers match the live scrollback).
+        if let RenderBlock::AgentMessage(msg) = &entry.block
+            && let Some(dur_label) = msg.work_duration_label()
+            && !output.lines.is_empty()
+        {
+            let last_y = first_content_y
+                .saturating_add((output.lines.len() as u16).saturating_sub(1))
+                .min(content_area.y + content_area.height.saturating_sub(1));
+            let dur_width = dur_label.len() as u16;
+            if content_area.width > dur_width + 1 && last_y < content_area.y + content_area.height {
+                let mut dur_x = content_area.x + content_area.width - dur_width;
+                if last_y == first_content_y
+                    && let Some(ts_x) = ts_x_end
+                    && ts_x > content_area.x + dur_width + 1
+                {
+                    dur_x = ts_x.saturating_sub(dur_width + 1);
+                }
+                let dur_style = Style::default().fg(theme.gray);
+                buf.set_string_safe(dur_x, last_y, &dur_label, dur_style);
             }
         }
 

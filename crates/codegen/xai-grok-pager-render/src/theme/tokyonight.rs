@@ -90,6 +90,9 @@ pub struct Theme {
     // Plan mode
     pub accent_plan: Color, // Golden accent for plan mode indicator
 
+    // YOLO / always-approve mode
+    pub accent_yolo: Color, // Pure purple accent for YOLO mode indicator (same brightness as plan gold)
+
     // Context-window overhead category (context info block)
     pub accent_verify: Color, // Violet accent — distinct from plan gold and feedback teal
 
@@ -189,6 +192,9 @@ impl Theme {
             fuzzy_accent: BLUE,
 
             accent_plan: rgb(230, 180, 50), // #E6B432 — golden
+
+            // Pure purple (G=0), max channel matched to plan gold's 230.
+            accent_yolo: rgb(160, 0, 230), // #A000E6
 
             accent_verify: MAGENTA, // #bb9af7 — violet (distinct from plan / feedback)
 

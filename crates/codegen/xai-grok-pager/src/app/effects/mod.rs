@@ -1454,6 +1454,8 @@ pub(crate) fn execute(
             text,
             prompt_id,
             skill_token_ranges,
+            model_id,
+            effort,
         } => {
             let tx = acp_tx.clone();
             let screen_mode = session_flags.screen_mode_label;
@@ -1466,6 +1468,27 @@ pub(crate) fn execute(
                     );
                     if let Err(e) = acp_send(mode_req, &tx).await {
                         tracing::warn!("Failed to set session mode: {e}");
+                    }
+                    if let Some(model_id) = model_id {
+                        let meta = effort.map(|eff| {
+                            use xai_grok_shell::sampling::types::{
+                                REASONING_EFFORT_META_KEY, reasoning_effort_meta_value,
+                            };
+                            let mut m = acp::Meta::new();
+                            m.insert(
+                                REASONING_EFFORT_META_KEY.to_string(),
+                                reasoning_effort_meta_value(eff),
+                            );
+                            m
+                        });
+                        let model_req = acp::SetSessionModelRequest::new(
+                            session_id.clone(),
+                            model_id,
+                        )
+                        .meta(meta);
+                        if let Err(e) = acp_send(model_req, &tx).await {
+                            tracing::warn!("Failed to set session model: {e}");
+                        }
                     }
                     ulog::info(
                         "prompt submitted",

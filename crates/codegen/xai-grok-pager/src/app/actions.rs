@@ -400,6 +400,13 @@ pub enum Action {
         model_id: acp::ModelId,
         effort: Option<ReasoningEffort>,
     },
+    /// Toggle the prompt model-name pair: Grok 4.6 `xhigh` ↔ `low`.
+    ///
+    /// Prefer the catalog's Grok 4.6 when present; otherwise toggle
+    /// those two effort levels on the current model. Clicking the
+    /// model name in the prompt chrome dispatches this.
+    ToggleEffortPair,
+
     /// Cancel the currently running turn.
     CancelTurn,
     /// User confirmed a cancel-turn choice from the panel.
@@ -1693,6 +1700,10 @@ pub enum Effect {
         prompt_id: String,
         /// See [`Effect::SendPrompt::skill_token_ranges`].
         skill_token_ranges: Vec<std::ops::Range<usize>>,
+        /// When set, `SetSessionModel` runs after the mode switch and
+        /// before the prompt so `/plan <desc>` uses the mode-pinned model.
+        model_id: Option<acp::ModelId>,
+        effort: Option<ReasoningEffort>,
     },
     /// Fetch prompt history for the current session from the ACP agent.
     /// `session_id` scopes the per-CWD history file to this session (the agent's

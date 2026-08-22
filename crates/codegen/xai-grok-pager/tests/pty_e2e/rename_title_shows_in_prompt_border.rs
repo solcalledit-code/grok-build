@@ -5,70 +5,49 @@ use super::common::*;
 /// Title used for the manual `/rename`; unique so screen scans are unambiguous.
 const RENAME_TITLE: &str = "PTYRENAMETITLE";
 
-/// The prompt-box top-border row carrying the inline title: the line holding
-/// both the title and the `╮` corner. Line-oriented on purpose — never
-/// byte-slice box-drawing rows (char-boundary panics).
-fn title_border_row(screen: &str, title: &str) -> Option<String> {
+/// The borderless prompt meta row carrying the inline title (left) and the
+/// model/mode caption (right). Line-oriented — never byte-slice rows.
+fn title_meta_row(screen: &str, title: &str) -> Option<String> {
     screen
         .lines()
-        .find(|line| line.contains(title) && line.contains('\u{256e}'))
+        .find(|line| line.contains(title))
         .map(str::to_string)
 }
 
-/// Poll until the border title renders (the rename lands asynchronously),
+/// Poll until the meta-row title renders (the rename lands asynchronously),
 /// then return its row.
 fn wait_for_title_row(harness: &mut PtyHarness, title: &str, timeout: Duration) -> String {
     let deadline = Instant::now() + timeout;
     loop {
         harness.update(Duration::from_millis(200));
         let screen = harness.screen_contents();
-        if let Some(row) = title_border_row(&screen, title) {
+        if let Some(row) = title_meta_row(&screen, title) {
             return row;
         }
         if Instant::now() >= deadline {
-            panic!("no top-border row with the title\nscreen:\n{screen}");
+            panic!("no meta row with the title\nscreen:\n{screen}");
         }
     }
 }
 
-/// The top-border row of the live prompt box: the `╮` row whose successor is
-/// the prompt's text row (`│ ❯ …` — side border and/or prefix). Anchoring to
-/// the prompt keeps the negative (no-title) assert honest even if some other
-/// widget ever draws a plain top border.
-fn prompt_top_border_row(screen: &str) -> Option<String> {
-    let lines: Vec<&str> = screen.lines().collect();
-    lines.windows(2).find_map(|pair| {
-        (pair[0].contains('\u{256e}')
-            && (pair[1].trim_start().starts_with('\u{2502}') || pair[1].contains('\u{276f}')))
-        .then(|| pair[0].to_string())
-    })
+/// Whether `screen` shows the rename title on the prompt meta row.
+fn screen_has_title(screen: &str, title: &str) -> bool {
+    title_meta_row(screen, title).is_some()
 }
 
-/// Whether `row` is a fully plain `╭──…──╮` border (i.e. no inline title).
-fn is_plain_border_row(row: &str) -> bool {
-    let trimmed = row.trim();
-    let mut chars = trimmed.chars();
-    trimmed.chars().count() > 2
-        && chars.next() == Some('\u{256d}')
-        && chars.next_back() == Some('\u{256e}')
-        && chars.all(|c| c == '\u{2500}')
-}
-
-/// Assert the title run on the border row carries the info-line text
-/// treatment: not inverse, not bold, same background as the plain border
-/// cells (no chip), and a foreground differing from the border rule (deltas,
-/// not exact theme hex).
+/// Assert the title run on the meta row carries the caption text treatment:
+/// not inverse, not bold (same chrome-caption style as the model name).
 fn assert_title_styled(harness: &mut PtyHarness, title: &str) {
     let styled = harness.screen_styled();
     let title_line = styled
         .iter()
         .find(|line| {
             let text: String = line.runs.iter().map(|run| run.text.as_str()).collect();
-            text.contains(title) && text.contains('\u{256e}')
+            text.contains(title)
         })
         .unwrap_or_else(|| {
             panic!(
-                "no styled top-border row with the title\nscreen:\n{}",
+                "no styled meta row with the title\nscreen:\n{}",
                 harness.screen_contents()
             )
         });
@@ -76,27 +55,14 @@ fn assert_title_styled(harness: &mut PtyHarness, title: &str) {
         .runs
         .iter()
         .find(|run| run.text.contains(title))
-        .expect("title run on the border row");
-    let border_run = title_line
-        .runs
-        .iter()
-        .find(|run| run.text.contains('\u{2500}') && !run.text.contains(title))
-        .expect("plain border run on the title row");
+        .expect("title run on the meta row");
     assert!(
         !title_run.inverse,
-        "border title must not be inverse: {title_run:?}"
+        "meta title must not be inverse: {title_run:?}"
     );
     assert!(
         !title_run.bold,
-        "border title must not be bold: {title_run:?}"
-    );
-    assert_eq!(
-        title_run.bg, border_run.bg,
-        "border title keeps the plain border background (no chip)"
-    );
-    assert_ne!(
-        title_run.fg, border_run.fg,
-        "border title foreground must differ from the border rule"
+        "meta title must not be bold: {title_run:?}"
     );
 }
 
@@ -156,9 +122,8 @@ fn submit_rename(harness: &mut PtyHarness, title: &str) {
         .expect("rename durable-write ack");
 }
 
-/// A manual `/rename` renders the session title inline on the prompt box's
-/// top border (info-line dim text treatment), right-aligned before the `╮`
-/// corner.
+/// A manual `/rename` renders the session title on the borderless prompt
+/// meta row (left side, caption-dim text treatment), opposite model/mode.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn rename_title_shows_in_prompt_border() {
@@ -171,11 +136,7 @@ async fn rename_title_shows_in_prompt_border() {
     let mut harness = spawn_settled_session(&content, project.path());
     submit_rename(&mut harness, RENAME_TITLE);
 
-    let title_row = wait_for_title_row(&mut harness, RENAME_TITLE, Duration::from_secs(10));
-    assert!(
-        title_row.contains('\u{2500}'),
-        "title row must still be a border row: {title_row}"
-    );
+    let _title_row = wait_for_title_row(&mut harness, RENAME_TITLE, Duration::from_secs(10));
     assert_title_styled(&mut harness, RENAME_TITLE);
 
     assert!(
@@ -186,10 +147,10 @@ async fn rename_title_shows_in_prompt_border() {
     quit_gracefully(harness);
 }
 
-/// The border title survives quit → `--continue`: manual-ness is persisted in
-/// `summary.json` (`title_is_manual`) and re-hydrated into `display_name` on
-/// resume. The inverse holds too: a session that was never renamed resumes
-/// with a plain top border (auto titles never show on the border).
+/// The meta-row title survives quit → `--continue`: manual-ness is persisted
+/// in `summary.json` (`title_is_manual`) and re-hydrated into `display_name`
+/// on resume. The inverse holds too: a session that was never renamed resumes
+/// without a title on the meta row (auto titles never show there).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "PTY e2e; run the owning pty_e2e_* Cargo test with --ignored (see Cargo.toml)"]
 async fn rename_title_survives_resume_and_stays_absent_without_rename() {
@@ -202,19 +163,19 @@ async fn rename_title_survives_resume_and_stays_absent_without_rename() {
     let plain_project = tempfile::tempdir().expect("plain project dir");
     std::fs::create_dir_all(plain_project.path().join(".git")).expect("create .git");
 
-    // Renamed session: border title shows, then quit.
+    // Renamed session: meta title shows, then quit.
     let mut first = spawn_settled_session(&content, renamed_project.path());
     submit_rename(&mut first, RENAME_TITLE);
     wait_for_title_row(&mut first, RENAME_TITLE, Duration::from_secs(15));
     quit_gracefully(first);
 
-    // Never-renamed session: plain border, then quit.
+    // Never-renamed session: no meta title, then quit.
     let plain_first = spawn_settled_session(&content, plain_project.path());
     quit_gracefully(plain_first);
 
     let binary = pager_binary().expect("resolve pager binary");
 
-    // Resume the renamed session: the border title returns without re-renaming.
+    // Resume the renamed session: the meta title returns without re-renaming.
     let mut resumed = PtyHarness::spawn_with_content_in_dir(
         &binary,
         DEFAULT_ROWS,
@@ -236,7 +197,7 @@ async fn rename_title_survives_resume_and_stays_absent_without_rename() {
     );
     quit_gracefully(resumed);
 
-    // Resume the never-renamed session: top border stays plain.
+    // Resume the never-renamed session: no rename title on the meta row.
     let mut plain_resumed = PtyHarness::spawn_with_content_in_dir(
         &binary,
         DEFAULT_ROWS,
@@ -249,14 +210,12 @@ async fn rename_title_survives_resume_and_stays_absent_without_rename() {
     plain_resumed
         .wait_for_text(MOCK_RESPONSE_SENTINEL, Duration::from_secs(30))
         .expect("plain resumed session replayed history");
-    // Let the async title hydration land before asserting the border stayed plain.
+    // Let async title hydration land before asserting no manual title.
     plain_resumed.update(Duration::from_secs(2));
     let screen = plain_resumed.screen_contents();
-    let border = prompt_top_border_row(&screen)
-        .unwrap_or_else(|| panic!("no prompt top-border row found\nscreen:\n{screen}"));
     assert!(
-        is_plain_border_row(&border),
-        "prompt top border must stay plain without a rename, got: {border}\nscreen:\n{screen}"
+        !screen_has_title(&screen, RENAME_TITLE),
+        "never-renamed session must not show the rename title, screen:\n{screen}"
     );
     assert!(
         !plain_resumed.contains_text("panicked"),

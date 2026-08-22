@@ -24,6 +24,9 @@ pub struct AgentMessageBlock {
     /// Detected ` ```mermaid ` diagrams + render skeleton, populated at
     /// construction/finish (never per streaming chunk) like the media refs.
     mermaid: MermaidContent,
+    /// Compact turn footer painted in the right gutter on the last content
+    /// line — under the message timestamp. Examples: `"w:3.0s"`, `"complete"`.
+    work_footer: Option<String>,
 }
 
 impl AgentMessageBlock {
@@ -39,6 +42,7 @@ impl AgentMessageBlock {
             image_refs,
             video_refs,
             mermaid,
+            work_footer: None,
         }
     }
 
@@ -49,7 +53,22 @@ impl AgentMessageBlock {
             image_refs: Vec::new(),
             video_refs: Vec::new(),
             mermaid: MermaidContent::default(),
+            work_footer: None,
         }
+    }
+
+    /// Compact right-gutter turn footer, if set (`"w:3.0s"` or `"complete"`).
+    ///
+    /// Painted by the entry renderer on the last content line (under the
+    /// timestamp).
+    pub fn work_duration_label(&self) -> Option<String> {
+        self.work_footer.clone()
+    }
+
+    /// Attach a compact turn footer under the timestamp on this message's
+    /// last line (saves a separate marker row).
+    pub fn set_work_footer(&mut self, label: impl Into<String>) {
+        self.work_footer = Some(label.into());
     }
 
     /// Push a streaming chunk of markdown text.

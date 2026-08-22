@@ -872,11 +872,8 @@ pub async fn run_single_turn(
     // Remote arg is None: the remote settings permission_mode soft-default is
     // TUI-only; headless runs must not change permission behavior on a
     // remote flag flip.
-    agent_config.default_auto_mode = xai_grok_shell::util::config::effective_auto_for_launch(
-        options.yolo,
-        options.permission_mode_flag.as_deref(),
-        None,
-    );
+    // Fork: Auto is not a visible mode; never seed sessions into it.
+    agent_config.default_auto_mode = false;
 
     // No agent-level hub client URL (gateway-only cloud; workspace provider
     // hub_url lives on `grok workspace` / WorkspaceStartArgs only).

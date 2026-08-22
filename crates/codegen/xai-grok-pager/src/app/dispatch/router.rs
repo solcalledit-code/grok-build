@@ -5,8 +5,8 @@ use super::auth::{
 };
 use super::billing::dispatch_open_supergrok_url;
 use super::ctx::{
-    active_agent_session_id, get_active_agent_mut, navigate_clearing_selection, open_url_or_show,
-    sync_sleep_inhibitor, with_active_agent, with_scrollback,
+    active_agent_session_id, get_active_agent, get_active_agent_mut, navigate_clearing_selection,
+    open_url_or_show, sync_sleep_inhibitor, with_active_agent, with_scrollback,
 };
 use super::dashboard::{
     dispatch_dashboard_attach, dispatch_dashboard_begin_rename, dispatch_dashboard_change_location,
@@ -21,6 +21,7 @@ use super::dashboard::{
     dispatch_dashboard_stop, dispatch_dashboard_toggle_auto_approve,
     dispatch_dashboard_toggle_grouping, dispatch_dashboard_toggle_pin,
     dispatch_dashboard_toggle_worktree, dispatch_exit_dashboard, dispatch_open_dashboard,
+    stage_dashboard_model,
 };
 use super::import_claude::{
     dispatch_dismiss_claude_import, dispatch_import_claude, dispatch_import_claude_cancel,
@@ -135,6 +136,55 @@ pub(super) fn dispatch_copy_auth_url(
         generation: app.auth_clipboard_feedback_generation,
     }]
 }
+
+/// Toggle Grok 4.6 between `xhigh` and `low` on the active surface.
+fn dispatch_toggle_effort_pair(app: &mut AppView) -> Vec<Effect> {
+    match app.active_view {
+        ActiveView::Agent(_) => {
+            let Some(agent) = get_active_agent(app) else {
+                return vec![];
+            };
+            if agent.session.model_switch_pending {
+                return vec![];
+            }
+            let Some((model_id, effort)) = agent.session.models.toggle_xhigh_low_target() else {
+                return vec![];
+            };
+            dispatch(
+                Action::SwitchModel {
+                    model_id,
+                    effort: Some(effort),
+                },
+                app,
+            )
+        }
+        ActiveView::Welcome => {
+            let Some((model_id, effort)) = app.models.toggle_xhigh_low_target() else {
+                return vec![];
+            };
+            let model_changed = app.models.current.as_ref() != Some(&model_id);
+            app.models.set_current(model_id.clone(), Some(effort));
+            app.cli_effort_token = Some(effort.as_str().to_string());
+            if model_changed {
+                app.cli_model_override = Some(model_id);
+            }
+            vec![]
+        }
+        ActiveView::AgentDashboard => {
+            let Some((model_id, effort)) = app
+                .dashboard
+                .as_ref()
+                .map(|d| d.models.toggle_xhigh_low_target())
+                .unwrap_or_else(|| app.models.toggle_xhigh_low_target())
+            else {
+                return vec![];
+            };
+            stage_dashboard_model(app, model_id, Some(effort));
+            vec![]
+        }
+    }
+}
+
 /// Dispatch an action: mutate state, return effects to execute.
 ///
 /// The returned `Vec<Effect>` may be empty (pure state mutation) or contain
@@ -849,6 +899,7 @@ pub(crate) fn dispatch(action: Action, app: &mut AppView) -> Vec<Effect> {
             }]
         }
         Action::NextModel => vec![],
+        Action::ToggleEffortPair => dispatch_toggle_effort_pair(app),
         Action::SwitchModel { model_id, effort } => {
             let ActiveView::Agent(id) = app.active_view else {
                 return vec![];

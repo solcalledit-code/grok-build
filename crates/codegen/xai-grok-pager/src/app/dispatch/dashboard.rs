@@ -1534,7 +1534,7 @@ pub(super) fn dispatch_dashboard_dispatch_slash(app: &mut AppView, text: String)
 /// app's model catalog (falling back to the raw id) so the renderer can
 /// show the indicator without a live `ModelState`. Clears the dispatch
 /// input + any error toast.
-fn stage_dashboard_model(
+pub(super) fn stage_dashboard_model(
     app: &mut AppView,
     model_id: acp::ModelId,
     effort: Option<xai_grok_shell::sampling::types::ReasoningEffort>,

@@ -1,10 +1,10 @@
 //! Welcome screen — the first thing users see.
 //!
-//! Layout (top to bottom):
-//! - Top margin row (always preserved)
-//! - Top bar: repo_root:branch (left), version (right)
-//! - Vertically centered content: logo → gap → menu → gap → prompt
-//! - Bottom margin
+//! Edge-hugging layout (matches the agent view):
+//! - Top bar flush with the terminal top (no outer margin rows)
+//! - Content packs from the top; flex gap absorbs spare height above the
+//!   tip/prompt so the typing row sits on the bottom edge
+//! - Minimal side inset (1 col), no outer vertical margin
 
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Flex, Layout, Position, Rect};
@@ -64,9 +64,9 @@ pub(super) fn hover_style(theme: &Theme, hovered: bool, base: Style) -> Style {
     }
 }
 
-/// Horizontal margin (left and right) in normal mode.
-const H_MARGIN: u16 = 2;
-/// Horizontal margin in compact mode.
+/// Horizontal margin (left and right) — 1 col to match agent edge chrome pads.
+const H_MARGIN: u16 = 1;
+/// Horizontal margin in compact mode (same edge-hug as normal).
 const H_MARGIN_COMPACT: u16 = 1;
 
 /// Minimum width for menu + changelog sections so they don't resize when the import row toggles.
@@ -124,10 +124,10 @@ pub struct WelcomeRenderResult {
 
 use hero_box::HERO_BOX_MIN_WIDTH;
 
-/// Prompt input height (shared across hero and stacked layout paths).
-const PROMPT_HEIGHT: u16 = 3;
-/// Gap between prompt and version line.
-const VERSION_GAP: u16 = 1;
+/// Prompt band height (shared across hero and stacked layout paths).
+/// Borderless: 1 meta row (version left + model/mode right) + 1 typing row.
+const PROMPT_HEIGHT: u16 = 2;
+
 
 /// Computed areas for the welcome screen vertical layout.
 pub(super) struct WelcomeLayout {
@@ -184,7 +184,8 @@ impl WelcomeLayout {
 
     pub(super) fn fixed_below(tip_height: u16) -> u16 {
         let tip_gap = if tip_height > 0 { 1u16 } else { 0 };
-        tip_height + tip_gap + PROMPT_HEIGHT + VERSION_GAP + 1
+        // Prompt band only (version is on the meta row inside the band).
+        tip_height + tip_gap + PROMPT_HEIGHT
     }
 
     pub(super) fn effective_changelog(
@@ -314,37 +315,13 @@ impl WelcomeLayout {
             (0, 0)
         };
         let eff_changelog_gap = if eff_changelog_height > 0 { 1u16 } else { 0 };
-        // Compute top_pad using the *default* menu height (4 items = 7 rows) so
-        // the logo position stays constant regardless of picker/focus state.
-        let top_pad = if compact {
-            0
-        } else {
-            let default_menu_height = 4u16;
-            let remaining = content_area.height.saturating_sub(fixed_above);
-            remaining
-                .saturating_sub(default_menu_height)
-                .saturating_sub(eff_changelog_gap + eff_changelog_height)
-                .saturating_sub(fixed_below)
-                / 3
-        };
+        // No vertical centering pad — content packs from the top; the Min flex
+        // gap below the menu absorbs spare height so the prompt stays on the
+        // bottom edge (same edge-hug as the agent view).
+        let top_pad = 0u16;
         let logo_gap = 1u16;
         let flex_gap = 1u16;
-        let [
-            _,
-            logo,
-            _,
-            _,
-            error,
-            menu,
-            _,
-            changelog,
-            _,
-            tip,
-            _,
-            prompt,
-            _,
-            version,
-        ] = Layout::vertical([
+        let [_, logo, _, _, error, menu, _, changelog, _, tip, _, prompt] = Layout::vertical([
             Constraint::Length(top_pad),
             Constraint::Length(logo_rows),
             Constraint::Length(logo_gap), // gap after logo
@@ -357,10 +334,15 @@ impl WelcomeLayout {
             Constraint::Length(tip_height),
             Constraint::Length(tip_gap),
             Constraint::Length(PROMPT_HEIGHT),
-            Constraint::Length(VERSION_GAP),
-            Constraint::Length(1), // version
         ])
         .areas(content_area);
+        // Version/meta paints on the top row of the borderless prompt band.
+        let version = Rect {
+            x: prompt.x,
+            y: prompt.y,
+            width: prompt.width,
+            height: 1.min(prompt.height),
+        };
         Self {
             logo,
             error,
@@ -381,12 +363,29 @@ impl WelcomeLayout {
 
 /// Controls what the version badge renders.
 pub(super) enum VersionBadgeMode<'a> {
-    /// Full badge: team | tier | api_key | **Grok Build** VERSION+channel **Beta** (right-aligned).
+    /// Full badge: team | tier | api_key | **Grok Build** VERSION+channel **Beta**.
+    /// Left-aligned on the prompt meta row (shares the row with model/mode on
+    /// the right).
     Full { subscription_tier: Option<&'a str> },
-    /// Hero footer: team | api_key | Grok Build Beta [channel] (right-aligned, gray).
+    /// Hero meta-row footer: team | api_key | channel (left-aligned, gray).
     HeroFooter,
-    /// Hero inline: **Grok Build Beta**  VERSION (left-aligned).
+    /// Hero inline: **Grok Build Beta**  VERSION (left-aligned, inside hero box).
     HeroInline,
+}
+
+/// Approximate display width of the right-aligned model/mode info so the
+/// version badge can leave room on the shared meta row.
+fn prompt_info_reserve_width(info: &PromptInfo<'_>) -> u16 {
+    use unicode_width::UnicodeWidthStr;
+    let mut w = info.model_name.width();
+    for flag in info.flags {
+        w += " · ".width() + flag.text.width();
+    }
+    if let Some(warning) = info.usage_warning {
+        w += warning.width() + " · ".width();
+    }
+    // leading/trailing pads from render_info_line + gap before model block
+    (w + 4) as u16
 }
 
 pub(super) fn render_version_badge(
@@ -398,9 +397,13 @@ pub(super) fn render_version_badge(
     is_api_key_auth: bool,
     mode: VersionBadgeMode<'_>,
 ) {
+    // Left inset for meta-row badges (shared with model/mode on the right).
+    let left_pad = (h_margin / 2).min(2);
     let version_area = Rect {
-        width: version_rect.width.saturating_sub(h_margin),
-        ..version_rect
+        x: version_rect.x + left_pad,
+        y: version_rect.y,
+        width: version_rect.width.saturating_sub(left_pad),
+        height: version_rect.height,
     };
     let sep = Span::styled(
         "  \u{2502}  ",
@@ -408,9 +411,11 @@ pub(super) fn render_version_badge(
     );
     let mut spans = Vec::new();
 
+    // Full + HeroFooter share the prompt meta row with model/mode (right), so
+    // both paint left-aligned. HeroInline stays left inside the hero box.
     let (show_team, show_tier, show_api_key, align) = match &mode {
-        VersionBadgeMode::Full { .. } => (true, true, true, Alignment::Right),
-        VersionBadgeMode::HeroFooter => (true, false, true, Alignment::Right),
+        VersionBadgeMode::Full { .. } => (true, true, true, Alignment::Left),
+        VersionBadgeMode::HeroFooter => (true, false, true, Alignment::Left),
         VersionBadgeMode::HeroInline => (false, false, false, Alignment::Left),
     };
 
@@ -447,7 +452,7 @@ pub(super) fn render_version_badge(
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
-                format!("{}{}", xai_grok_version::VERSION, channel),
+                format!("{}{}", xai_grok_version::installed(), channel),
                 Style::default().fg(theme.gray),
             ));
             spans.push(Span::styled(
@@ -476,7 +481,7 @@ pub(super) fn render_version_badge(
                     .add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
-                xai_grok_version::VERSION,
+                xai_grok_version::installed(),
                 Style::default().fg(theme.gray),
             ));
         }
@@ -486,10 +491,16 @@ pub(super) fn render_version_badge(
     Paragraph::new(version_line).render(version_area, buf);
 }
 
-/// Render the prompt box and version line (shared across welcome states).
+/// Render the borderless prompt and the version badge on its meta row.
 ///
-/// When `skip_version` is true the version badge is not rendered (it was
-/// already drawn inside the hero box).
+/// Layout of the shared bottom band:
+/// ```text
+///   team │ Grok Build 0.x Beta              model · auto
+///   ❯ Type a message...
+/// ```
+///
+/// When `skip_version` is true a slim hero footer is drawn instead of the
+/// full badge (the hero box already shows **Grok Build Beta** inline).
 #[allow(clippy::too_many_arguments)]
 fn render_prompt_and_version(
     layout: &WelcomeLayout,
@@ -537,8 +548,27 @@ fn render_prompt_and_version(
         };
         crate::tips::render::render_tip(tip_inset, buf, tip_text);
     }
+    // Model/mode on the meta row first (right-aligned).
+    // chrome pads match agent edge layout (block_pad_left/right = 1)
     let prompt_result =
-        prompt::render_prompt(prompt_centered, buf, focus, prompt, info, 2, 2, compact);
+        prompt::render_prompt(prompt_centered, buf, focus, prompt, info, 1, 1, compact);
+
+    // Meta row = top of the prompt band (also `layout.version`). Leave the
+    // right side free for model/mode so the two captions never collide.
+    let inset = prompt::prompt_inset(compact);
+    let meta_full = Rect {
+        x: prompt_centered.x + inset,
+        y: prompt_centered.y,
+        width: prompt_centered.width.saturating_sub(inset * 2),
+        height: 1.min(prompt_centered.height),
+    };
+    let model_reserve = prompt_info_reserve_width(info).min(meta_full.width.saturating_sub(8));
+    let meta_left = Rect {
+        x: meta_full.x,
+        y: meta_full.y,
+        width: meta_full.width.saturating_sub(model_reserve),
+        height: 1,
+    };
 
     if let Some(pending) = &pending_hint {
         let key_style = Style::default()
@@ -552,15 +582,10 @@ fn render_prompt_and_version(
             Span::styled(":", action_style),
             Span::styled(label, action_style),
         ]);
-        buf.set_line(
-            layout.version.x,
-            layout.version.y,
-            &line,
-            layout.version.width,
-        );
+        buf.set_line(meta_left.x, meta_left.y, &line, meta_left.width);
     } else if !skip_version {
         render_version_badge(
-            layout.version,
+            meta_left,
             buf,
             theme,
             team_name,
@@ -572,7 +597,7 @@ fn render_prompt_and_version(
         );
     } else {
         render_version_badge(
-            layout.version,
+            meta_left,
             buf,
             theme,
             team_name,
@@ -669,18 +694,12 @@ pub fn render_welcome(
     } else {
         H_MARGIN
     };
-    let v_margin = 1u16;
-
     buf.set_style(area, Style::default().bg(theme.bg_base));
 
-    // Announcements only render inside the hero box. Top bar is always 1 row.
-    let [_, top_bar_area, content_area, _] = Layout::vertical([
-        Constraint::Length(v_margin),
-        Constraint::Length(1),
-        Constraint::Min(10),
-        Constraint::Length(v_margin),
-    ])
-    .areas(area);
+    // Top bar flush with the terminal top; content fills the rest down to the
+    // bottom edge (prompt sits on the last rows). No outer v-margin rows.
+    let [top_bar_area, content_area] =
+        Layout::vertical([Constraint::Length(1), Constraint::Min(10)]).areas(area);
 
     let top_bar_inner = Rect {
         x: top_bar_area.x + h_margin,
@@ -905,32 +924,55 @@ fn render_welcome_blocked(
         ])
         .flex(Flex::Center)
         .areas(layout.prompt);
-        prompt::render_prompt(
+        let post = prompt::render_prompt(
             prompt_centered,
             buf,
             WelcomePromptFocus::Unfocused,
             prompt_widget,
             info,
-            2,
-            2,
+            1,
+            1,
             compact,
         )
-        .1
+        .1;
+        // Version on the meta row (left); model/mode already right-aligned.
+        let inset = prompt::prompt_inset(compact);
+        let meta = Rect {
+            x: prompt_centered.x + inset,
+            y: prompt_centered.y,
+            width: prompt_centered
+                .width
+                .saturating_sub(inset * 2)
+                .saturating_sub(prompt_info_reserve_width(info)),
+            height: 1.min(prompt_centered.height),
+        };
+        render_version_badge(
+            meta,
+            buf,
+            &theme,
+            None,
+            h_margin,
+            false,
+            VersionBadgeMode::Full {
+                subscription_tier: None,
+            },
+        );
+        post
     } else {
+        // No prompt band content — version alone on the reserved meta row.
+        render_version_badge(
+            layout.version,
+            buf,
+            &theme,
+            None,
+            h_margin,
+            false,
+            VersionBadgeMode::Full {
+                subscription_tier: None,
+            },
+        );
         None
     };
-
-    render_version_badge(
-        layout.version,
-        buf,
-        &theme,
-        None,
-        h_margin,
-        false,
-        VersionBadgeMode::Full {
-            subscription_tier: None,
-        },
-    );
     (menu_rects, post_flush_escapes)
 }
 
@@ -3288,7 +3330,10 @@ mod tests {
 
     #[test]
     fn changelog_hidden_on_short_terminal() {
-        let area = Rect::new(0, 0, 80, 15);
+        // fixed_below is only the 2-row prompt band, so the old h=15 threshold
+        // now has room for a 5-row changelog. Use a tight height that still
+        // can't fit menu + flex + prompt + changelog.
+        let area = Rect::new(0, 0, 80, 12);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             menu_height: 4,
@@ -3372,10 +3417,10 @@ mod tests {
     #[test]
     fn changelog_boundary_exact_fit() {
         // No logo at h < 22. fixed_above = 0 + 1 + 0 + 0 = 1.
-        // fixed_below = 0 (tip) + 0 (tip_gap) + 3 (prompt) + 1 (ver_gap) + 1 (ver) = 5.
-        // min_without_changelog = 1 + 4 (menu) + 1 (flex) + 5 = 11.
-        // changelog slot = 1 (gap) + 5 (height) = 6. Threshold = 11 + 6 = 17.
-        let just_fits = Rect::new(0, 0, 80, 17);
+        // fixed_below = 0 (tip) + 0 (tip_gap) + 2 (prompt meta+typing) = 2.
+        // min_without_changelog = 1 + 4 (menu) + 1 (flex) + 2 = 8.
+        // changelog slot = 1 (gap) + 5 (height) = 6. Threshold = 8 + 6 = 14.
+        let just_fits = Rect::new(0, 0, 80, 14);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: just_fits,
             menu_height: 4,
@@ -3384,7 +3429,7 @@ mod tests {
         });
         assert_eq!(layout.changelog.height, 5);
 
-        let too_short = Rect::new(0, 0, 80, 16);
+        let too_short = Rect::new(0, 0, 80, 13);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: too_short,
             menu_height: 4,
@@ -3397,9 +3442,9 @@ mod tests {
     #[test]
     fn changelog_hidden_when_tip_steals_space() {
         // Use narrow width to avoid hero box path, keeping stacked layout.
-        // With tip_height=2: fixed_below(2) = 8. min = 1 + 4 + 1 + 8 = 14.
-        // Threshold = 14 + 6 = 20. At h=19 the tip pushes changelog out.
-        let with_tip = Rect::new(0, 0, 60, 19);
+        // With tip_height=2: fixed_below(2) = 2+1+2 = 5. min = 1 + 4 + 1 + 5 = 11.
+        // Threshold = 11 + 6 = 17. At h=16 the tip pushes changelog out.
+        let with_tip = Rect::new(0, 0, 60, 16);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: with_tip,
             menu_height: 4,
@@ -3409,8 +3454,8 @@ mod tests {
         });
         assert_eq!(layout.changelog.height, 0);
 
-        // Same size without tip: threshold = 17 <= 19, changelog fits.
-        let without_tip = Rect::new(0, 0, 60, 19);
+        // Same size without tip: threshold = 14 <= 16, changelog fits.
+        let without_tip = Rect::new(0, 0, 60, 16);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: without_tip,
             menu_height: 4,
@@ -3502,9 +3547,10 @@ mod tests {
 
     #[test]
     fn hero_box_inactive_on_short_terminal() {
-        // 16 rows is one short of the 17 the box needs (11 box + 1 flex gap +
-        // 5 fixed-below), so it falls back to the stacked layout.
-        let area = Rect::new(0, 0, 90, 16);
+        // One short of the fit gate falls back to stacked (logo height varies
+        // on legacy Windows consoles, so derive the threshold at runtime).
+        let min = hero_box::min_content_height(0, 4, 0, 0);
+        let area = Rect::new(0, 0, 90, min.saturating_sub(1));
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             menu_height: 4,
@@ -3512,31 +3558,44 @@ mod tests {
         });
         assert!(
             !layout.has_hero_box(),
-            "hero box should be inactive at 90x16 (needs 17 rows)"
+            "hero box should be inactive at 90x{} (needs {} rows)",
+            area.height,
+            min
         );
     }
 
     #[test]
     fn hero_box_inactive_when_warning_would_overflow() {
-        // Regression: the box is forced to the full 7-row logo, so even a
-        // 3-item menu needs 11 box rows. A startup warning (error_height = 2)
-        // pushes the total past height 19, so the gate must fall back to the
-        // stacked layout instead of overflowing by a row.
-        let area = Rect::new(0, 0, 90, 19);
+        // A startup warning (error_height = 2) must push a borderline terminal
+        // under the fit gate; the same size without the warning fits.
+        let min_with_warning = hero_box::min_content_height(2, 3, 0, 0);
+        let min_without = hero_box::min_content_height(0, 3, 0, 0);
+        assert!(
+            min_with_warning > min_without,
+            "warning must increase the fit gate"
+        );
+        let area = Rect::new(0, 0, 90, min_with_warning.saturating_sub(1).max(min_without));
         let with_warning = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             error_height: 2,
             menu_height: 3,
             ..Default::default()
         });
-        assert!(!with_warning.has_hero_box());
-        // The same terminal fits the box once the warning is gone.
+        assert!(
+            !with_warning.has_hero_box(),
+            "warning should force stacked at h={}",
+            area.height
+        );
         let no_warning = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             menu_height: 3,
             ..Default::default()
         });
-        assert!(no_warning.has_hero_box());
+        assert!(
+            no_warning.has_hero_box(),
+            "same terminal without warning should fit hero box at h={}",
+            area.height
+        );
     }
 
     #[test]
@@ -3573,12 +3632,13 @@ mod tests {
 
     #[test]
     fn hero_box_does_not_overflow_with_tall_menu() {
-        // A 6-item menu makes the box 2 rows taller than the default-4 box, so
-        // the centering pad (derived from the default box) must be clamped or
-        // the box gets pushed down and the version row clips at exactly
-        // min_content_height. 19 == min_content_height(0, 6, 0, 0): a 13-row box
-        // + 1 flex gap + 5 fixed-below.
-        let area = Rect::new(0, 0, 100, 19);
+        // A 6-item menu makes the box taller than the default-4 box, so the
+        // centering pad (derived from the default box) must be clamped or the
+        // box gets pushed down and the prompt/meta band clips at exactly
+        // min_content_height. Use the live fit gate (logo height varies on
+        // legacy Windows consoles).
+        let min = hero_box::min_content_height(0, 6, 0, 0);
+        let area = Rect::new(0, 0, 100, min);
         let layout = WelcomeLayout::compute(WelcomeLayoutInput {
             content_area: area,
             menu_height: 6,
@@ -3586,19 +3646,24 @@ mod tests {
         });
         assert!(
             layout.has_hero_box(),
-            "hero box should be active at the boundary"
+            "hero box should be active at the boundary h={min}"
         );
         // top_pad must clamp to 0, so the box sits at the top, not pushed down.
         assert_eq!(
             layout.hero_box.y, area.y,
             "box pushed down by unclamped pad"
         );
+        // Version/meta is the top row of the prompt band — must stay in bounds.
         assert!(
             layout.version.y + layout.version.height <= area.y + area.height,
-            "version row (y={}, h={}) overflows content height {}",
+            "version/meta row (y={}, h={}) overflows content height {}",
             layout.version.y,
             layout.version.height,
             area.height,
+        );
+        assert_eq!(
+            layout.version.y, layout.prompt.y,
+            "version badge shares the prompt meta row"
         );
     }
 

@@ -144,7 +144,7 @@ pub fn mermaid_block_ranges(view: &MarkdownRenderView) -> Vec<Range<usize>> {
 /// Whether a theme renders diagrams on a dark surface.
 ///
 /// `GrokDay` is the only light theme; every other concrete theme (and the
-/// `GrokNight` default that `Auto` resolves to before it reaches the cache) is
+/// `GrokGrey` default that `Auto` resolves to before it reaches the cache) is
 /// dark. The render worker maps this to `xai_grok_mermaid::MermaidTheme`; it
 /// lives here (rather than referencing the engine crate) so the
 /// always-compiled detection module stays independent of the optional
@@ -831,6 +831,7 @@ mod tests {
             "GrokDay is the light theme"
         );
         for dark in [
+            ThemeKind::GrokGrey,
             ThemeKind::GrokNight,
             ThemeKind::TokyoNight,
             ThemeKind::RosePineMoon,

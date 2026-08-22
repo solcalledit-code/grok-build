@@ -1080,11 +1080,8 @@ async fn run_agent_command(
         eprintln!("grok: {warning}");
     }
     agent_config.default_yolo_mode = launch_yolo.yolo;
-    agent_config.default_auto_mode = xai_grok_shell::util::config::effective_auto_for_launch(
-        agent_args.yolo,
-        permission_mode_flag.as_deref(),
-        None,
-    );
+    // Fork: Auto is not a visible mode; never seed sessions into it.
+    agent_config.default_auto_mode = false;
     agent_config.agent_profile_path = agent_args
         .agent_profile
         .as_deref()
@@ -1622,7 +1619,7 @@ fn install_heap_profile_hooks() {
 fn version_text(channel_label: &str) -> String {
     format!(
         "grok {}\n",
-        xai_grok_version::display_version_with_commit(env!("VERSION_WITH_COMMIT"), channel_label,)
+        xai_grok_version::display_version_with_commit(env!("VERSION_WITH_COMMIT"), channel_label)
     )
 }
 fn write_version(writer: &mut impl std::io::Write, channel_label: &str) -> std::io::Result<()> {
